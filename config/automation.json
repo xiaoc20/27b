@@ -1,0 +1,17 @@
+{
+  "PresenceEnabled": true,
+  "AutoStartOnIdle": true,
+  "StopAfterLocalInputSeconds": 60,
+  "StartAfterIdleSeconds": 600,
+  "ActiveHoursStart": "08:00",
+  "ActiveHoursEnd": "04:00",
+  "StopGraceSeconds": 180,
+  "NightIdleSeconds": 600,
+  "NightRetryUntil": "07:30",
+  "NightRetryIntervalSeconds": 600,
+  "MorningIdleSeconds": 300,
+  "GpuMaxUtilizationPercent": 20,
+  "GpuMinFreeMiB": 13000,
+  "RequireGpuIdle": true,
+  "LogMaxBytes": 5242880
+}

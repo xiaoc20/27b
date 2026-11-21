@@ -179,6 +179,37 @@ v0.1.2引擎SHA-256：`275ea27ba01b57ca3f3a14361e5f7a4d8c4b04575475f1fe536ca5ded
 
 **公开默认仍从36864/3840完整组合起步，维护者的39168/6144是验收后逐档增加的参考。** 安装不会自动扩大已有本地配置。满256K、自主dsh/浏览器/视觉全链路、大规模多seed质量仍需验证。在该节 v0.1.2 测试时，NVFP4仅研究、部署保留RK4V4；当时的新一轮实验不属于v0.1.2。当前v0.1.3的NVFP4与Host压力修复见下节。
 
+## 2026-10-29 换用 Swift-1.5 IQ3_S（prefill cuBLAS 实测后按用户要求关闭）
+
+模型从 `Huihui-…-GSQ-RCO-IQ3_S`（普通 abliterated）换成 `Huihui-…-Swift-1.5-GSQ-RCO-IQ3_S-mtp`，也就是维护者 NVFP4 测试与演示所用的同一微调系列，量化档位是 IQ3_S 而非他们的 IQ3_XXS。下载走 `hf-mirror.com` 24 线程分段（单连接约 1.2 MB/s，分段约 14.5 MB/s），sha256 `29c1ae20…f66582` 与仓库记录一致；转换按 `text,vision,mtp` + 现有 mmproj，耗时 49.1 s，产物 12,790,639,360 bytes。
+
+`--prefill-cublas` 可用；`--prefill-chunk` 决定它的显存工作区，同一 3,864-token 冷请求实测：
+
+| prefill-chunk | prefill | KV runtime | 启动后空闲 |
+|---|---:|---:|---:|
+| 512 | 653 tok/s | 1.34 GiB | 1.72 GiB |
+| 1024 | 1,170 tok/s | 1.83 GiB | 1.35 GiB |
+| 2048 | 1,300 tok/s | 2.81 GiB | 250 MiB |
+
+2048 只比 1024 多 11% 的 prefill，却把空闲显存压到 250 MiB，整卡 15.86/16.30 GB，其他程序无法再拿显存。**最终按用户要求关掉了 `--prefill-cublas`，`--prefill-chunk` 回到 128**：启动后 runtime 990.2 MiB、空闲 2.55 GiB、整卡 13.44/16.30 GB，即回到旧占用；代价是 prefill 回到未加速的基线（本段上表的 653–1,300 tok/s 需重新打开开关才复现）。开关保留在 `start.ps1` 的注释里，取消注释并把 chunk 调到 1024 即可重开。**`--embedding-q4` 与 `--lm-head-q6` 在本机不可用**：引擎要求 `text/token_embedding`、`text/output_head` 已存为 row-split Q8_G32，GGUF 原生量化产物不满足，启动即 FATAL。
+
+**鹈鹕演示的差异不在模型版本，而在额度与入口。** 同一提示词，裸 `/v1/chat/completions`：
+
+| 入口 | 额度 | 结果 |
+|---|---|---|
+| 裸 API，xhigh | 8,192 | 三题（中文推理/代码/格式）全部正确产出，82.9 / 66.3 / 71.9 tok/s |
+| 裸 API，xhigh | 32,768 | `finish=length`，32,768 tokens 全是思考，正文 0 字，8m30s |
+| dsh headless，xhigh | 73,728 | **输出 39,510 tokens，9m13s，写出 14.2 KB HTML**，decode 72.7 tok/s，prefill 1.30k tok/s，MTP 接受 25,181/46,917（53.7%），TTFT 8.0 s |
+
+复现命令（`DSH_HOME` 与 `NINFER_LOCAL_KEY` 必须显式给出，否则报 `MISSING_CREDENTIAL`）：
+
+```bash
+cd integrations/dsh && DSH_HOME=<repo>/runtime/dsh-home NINFER_LOCAL_KEY=local \
+  node node_modules/@deepseek-ai/dsh/bin/../lib/bin.js --profile headless "<提示词>"
+```
+
+dsh 会把推理流打到 stderr、最终正文打到 stdout。渲染截图确认鹈鹕（长喙+喉囊）、自行车、日落、棕榈、海浪都在；维护者报告 7 分钟，本机 9m13s，差距与 IQ3_S 比 IQ3_XXS 大约 18% 的权重体积一致。裸 API 那次不能否定模型能力，只说明 32K 预算在 xhigh 下不够它从思考切到正文；而 dsh 的 73,728 预算才是这条演示的可复现条件。prefill 1.30k tok/s 是带 cublas 的一次观测，没有同条件关闭 cublas 的对照，不当作 1.63–1.83× 的本机证据。
+
 ## 尚未验证
 
 v0.1.3 收录 [NVFP4 SM120 prompt 实测](NVFP4_SM120.md)：128K/200K 冷读取耗时分别减少18.86%/26.66%，两版本冷/暖召回均10/10。初次累计长输出375行后页池耗尽，原失败保留；后续[Host压力修复](KV_HOST_PRESSURE.md)通过相同累计序列：四次召回均10/10、512行一次完成、六工具正确及最终18/18，并已替换本机启动路径。完整修复v2另行重编，不把三组写成同一exe对照。它不在上述历史v0.1.2引擎中，现以最终部署哈希随v0.1.3发布；没有证明NVFP4相对RK4V4总体质量更高。新测试使用维护者的Huihui Swift-1.5 IQ3_XXS + MTP变体，不能与旧版模型测量直接比较为量化收益。[原性能及当前部署证据](../benchmarks/evidence/nvfp4-sm120/verification.json)、[累计修复证据](../benchmarks/evidence/nvfp4-sm120/host-pressure.json)保留各阶段结果与哈希。

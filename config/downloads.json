@@ -1,31 +1,15 @@
 {
-  "version": "1.2.0",
+  "version": "0.1.4",
   "archives": [
     {
       "id": "engine",
-      "name": "ninfer-5070ti-win-x64-sm120a-v1.2.0.zip",
-      "url": "https://github.com/CSUNX233/Sparkle-Qwen27b-Kvmem-ninfer/releases/download/v1.2.0/ninfer-5070ti-win-x64-sm120a-v1.2.0.zip",
-      "sha256": "e45c21e4327cb3020af39c884bf60edec3592aa3045d00d5d942346bdf2afe22",
+      "name": "ninfer-5070ti-win-x64-sm120a-v0.1.4.zip",
+      "url": "https://github.com/CSUNX233/qwen3.8-27b-ninfer-5070tilaptop-kvmem-local-agent/releases/download/v0.1.4/ninfer-5070ti-win-x64-sm120a-v0.1.4.zip",
+      "sha256": "be962fe91a3df072689dd36e4553e42ac22158003e2baa18dddf65c97bd4a4fa",
       "files": [
         {
           "name": "ninfer-serve.exe",
-          "sha256": "f9a6b29cb7755b18ae02dcc130c17b5e28b2c97530c647db9936680bd5c2ad46"
-        }
-      ]
-    },
-    {
-      "id": "cublas",
-      "name": "libcublas-windows-x86_64-13.0.0.19-archive.zip",
-      "url": "https://developer.download.nvidia.com/compute/cuda/redist/libcublas/windows-x86_64/libcublas-windows-x86_64-13.0.0.19-archive.zip",
-      "sha256": "c8fb12715b9639f51983315cc4b195e272128c675aa3766b13c4f470b892e6c8",
-      "files": [
-        {
-          "name": "cublas64_13.dll",
-          "sha256": "5d083083cdd613577496791dd96d00fe3a78c955684b53ca46a8ffa3e0b1e170"
-        },
-        {
-          "name": "cublasLt64_13.dll",
-          "sha256": "e1c26671801ecd435baf97c6e9cfe28196cf55005c2039356b48030b09ce5dd5"
+          "sha256": "8804cb04470214f68e01e38cb07004c90e748507a77134995335d1edbd768472"
         }
       ]
     },

@@ -82,7 +82,6 @@ for (const legacyPath of [
   removeLegacyFallbackDir(legacyPath);
 }
 
-
 function write(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== text) fs.writeFileSync(file, text);
@@ -103,36 +102,31 @@ const settingsFile = path.join(home, 'settings.yaml');
 const settings = document(settingsFile, {});
 settings['llm-pi-ai'] ??= {};
 settings['llm-pi-ai'].providers ??= {};
-if (cfg.VisionCPU === true && cfg.VisionGPU === true) throw new Error('Choose only one of VisionCPU or VisionGPU');
-const visionEnabled = cfg.VisionCPU === true || cfg.VisionGPU === true;
 settings['llm-pi-ai'].providers['ninfer-local'] = {
-  displayName: 'NInfer · Local KVMem', api: 'openai-completions',
+  displayName: 'NInfer · RTX 5080 Laptop 16GB · KVMem', api: 'openai-completions',
   baseURL: `http://127.0.0.1:${cfg.GuardPort}/v1`, apiKeyEnv: 'NINFER_LOCAL_KEY', streamIdleTimeoutMs: 1800000,
   compat: { supportsDeveloperRole: false, supportsReasoningEffort: true,
     maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true },
-  models: [{ id: cfg.ModelId, name: `${cfg.ModelId} · KVMem${cfg.VisionCPU === true ? ' · CPU Vision' : cfg.VisionGPU === true ? ' · GPU Vision' : ''}`,
-    contextWindow: cfg.MaxContext, maxTokens: 73728, input: visionEnabled ? ['text', 'image'] : ['text'],
+  models: [{ id: cfg.ModelId, name: `Qwen3.8-27B ${cfg.ModelId.includes('huihui') ? 'Huihui' : cfg.ModelId.includes('swift15') ? 'Swift-1.5' : 'Heretic'} IQ3_S · ${Math.round(cfg.MaxContext / 1024)}K KVMem${cfg.Vision ? ' · Vision' : ''}`,
+    contextWindow: cfg.MaxContext, maxTokens: 73728, input: cfg.Vision ? ['text', 'image'] : ['text'],
     reasoningEfforts: { low: 'low', medium: 'medium', xhigh: 'xhigh' } }],
 };
-settings['agent-default-model'] ??= { provider: 'ninfer-local', model: cfg.ModelId, reasoningEffort: cfg.ReasoningEffort };
-if (settings['agent-default-model'].provider === 'ninfer-local') {
-  settings['agent-default-model'].model = cfg.ModelId;
-  settings['agent-default-model'].reasoningEffort = cfg.ReasoningEffort;
-}
+// 125B / strata-flash has been retired; keep a single local provider.
+delete settings['llm-pi-ai'].providers['strata-flash'];
+settings['agent-default-model'] = { provider: 'ninfer-local', model: cfg.ModelId, reasoningEffort: cfg.ReasoningEffort };
 settings['agent-presets'] ??= { default: 'ninfer-local' };
 write(settingsFile, yaml.dump(settings, { lineWidth: 120, noRefs: true }));
 const entries = [
   { id: 'web', config: { searchProvider: 'local-free', fetchProvider: 'local-http' } },
   { id: 'web-search-deepseek', disabled: true },
   { id: 'web-fetch-http', disabled: true },
+  { id: 'ui-trajectory', disabled: true },
+  { id: 'ui-model-selection', disabled: true },
   { insert: [
     { id: 'web-local', name: moduleURL('local-web/web-provider.mjs') },
     { id: 'todo-completion', name: moduleURL('local-agent/todo-completion.mjs') },
     { id: 'tool-grounded-execution', name: moduleURL('local-agent/tool-grounded-execution.mjs'),
       disabled: cfg.ToolGroundedExecution === false },
-    { id: 'tool-call-recovery', name: moduleURL('local-agent/tool-call-recovery.mjs') },
-    { id: 'state-card', name: moduleURL('local-agent/state-card.mjs'),
-      disabled: cfg.StateCard === false },
     { id: 'edit-guard', name: moduleURL('local-agent/edit-guard.mjs'),
       disabled: cfg.EditGuard === false },
     { id: 'task-ledger', name: moduleURL('local-agent/task-ledger.mjs'),
@@ -143,12 +137,18 @@ const entries = [
       env: { TEMP: path.join(root, 'runtime/temp'), TMP: path.join(root, 'runtime/temp'), PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' },
       toolCallTimeoutMs: 60000, failOnStartupError: true,
     } },
+    { id: 'mcp-docs', name: '@deepseek-ai/dsh-mcp-client', config: {
+      serverName: 'docs', transport: 'stdio', command: process.execPath,
+      args: [path.join(dsh, 'local-web/docs-server.mjs')], cwd: path.join(dsh, 'local-web'),
+      env: { TEMP: path.join(root, 'runtime/temp'), TMP: path.join(root, 'runtime/temp') },
+      toolCallTimeoutMs: 30000, failOnStartupError: true,
+    } },
   ] },
 ];
 // Preserve unrelated user patch entries; replace only entries owned by this installer.
 const patchFile = path.join(profile, 'cordis.patch.yml');
 const previous = document(patchFile, []);
-const owned = new Set(['web', 'web-search-deepseek', 'web-fetch-http', 'ui-trajectory', 'ui-model-selection', 'web-local', 'todo-completion', 'tool-grounded-execution', 'tool-call-recovery', 'state-card', 'edit-guard', 'task-ledger', 'mcp-browser']);
+const owned = new Set(['web', 'web-search-deepseek', 'web-fetch-http', 'ui-trajectory', 'ui-model-selection', 'web-local', 'todo-completion', 'tool-grounded-execution', 'edit-guard', 'task-ledger', 'mcp-browser', 'mcp-docs']);
 const keep = previous.flatMap(entry => {
   if (owned.has(entry.id)) return [];
   if (entry.insert) { const insert = entry.insert.filter(row => !owned.has(row.id)); return insert.length ? [{ ...entry, insert }] : []; }
@@ -167,4 +167,4 @@ if (!fs.existsSync(instructions)) write(instructions, [
   'Use browser_action reload for navigation, then read the page in a separate call.',
   '',
 ].join('\n'));
-console.log('Configured isolated dsh home and version-checked compaction patches.');
+console.log('Configured isolated dsh home and version-checked DSH patches.');

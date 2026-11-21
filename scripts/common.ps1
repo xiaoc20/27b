@@ -46,34 +46,25 @@ function Enter-LaunchMutex {
     return $mutex
 }
 
-function Get-SHA256File([string]$Path) {
-    $hasher = [Security.Cryptography.SHA256]::Create()
-    try {
-        $stream = [IO.File]::OpenRead($Path)
-        try { return [BitConverter]::ToString($hasher.ComputeHash($stream)).Replace('-', '') }
-        finally { $stream.Dispose() }
-    } finally { $hasher.Dispose() }
-}
-
 function Get-PinnedArchive($Spec) {
     $target = Join-Path $script:RuntimeRoot ('cache/' + $Spec.name)
     if (-not (Test-Path -LiteralPath $target)) {
         Write-Output ('Downloading ' + $Spec.name + ' ...') | Out-Host
         $partial = $target + '.part'
         Invoke-WebRequest -Uri $Spec.url -OutFile $partial -UseBasicParsing -TimeoutSec 1800
-        if ((Get-SHA256File $partial) -ne $Spec.sha256) {
+        if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $Spec.sha256) {
             throw ('Download checksum mismatch: ' + $Spec.name)
         }
         Move-Item -LiteralPath $partial -Destination $target -Force
     }
-    if ((Get-SHA256File $target) -ne $Spec.sha256) {
+    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $Spec.sha256) {
         throw ('Cached archive checksum mismatch: ' + $target)
     }
     return $target
 }
 
 function Test-ExpectedFile([string]$Path, [string]$Hash) {
-    return (Test-Path -LiteralPath $Path -PathType Leaf) -and ((Get-SHA256File $Path) -eq $Hash)
+    return (Test-Path -LiteralPath $Path -PathType Leaf) -and ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -eq $Hash)
 }
 
 function Assert-PortFree([int]$Port) {
@@ -84,24 +75,47 @@ function Assert-PortFree([int]$Port) {
 
 function Get-DeploymentState {
     $p = Join-Path $script:RuntimeRoot 'processes.json'
-    if (Test-Path -LiteralPath $p) { return @(Get-Content -LiteralPath $p -Raw | ConvertFrom-Json) }
-    return @()
+    if (-not (Test-Path -LiteralPath $p)) { return @() }
+    $data = Get-Content -LiteralPath $p -Raw | ConvertFrom-Json
+    if ($null -eq $data) { return @() }
+    # ConvertFrom-Json returns a JSON array as one object. Enumerate it so callers
+    # receive one record per process, not a single array element.
+    return @($data | ForEach-Object { $_ })
+}
+
+function Get-RecordProcessId($Record) {
+    if (-not $Record) { return 0 }
+    $ids = @($Record.id | Where-Object { $null -ne $_ })
+    if ($ids.Count -ne 1) { return 0 }
+    $processId = 0
+    if (-not [int]::TryParse([string]$ids[0], [ref]$processId)) { return 0 }
+    if ($processId -le 0) { return 0 }
+    return $processId
 }
 
 function Test-OwnedProcess($Record) {
-    $proc = Get-Process -Id $Record.id -ErrorAction SilentlyContinue
+    if (-not $Record.executable -or -not $Record.marker) { return $false }
+    $processId = Get-RecordProcessId $Record
+    if ($processId -eq 0) { return $false }
+    $proc = Get-Process -Id $processId -ErrorAction SilentlyContinue
     if (-not $proc) { return $false }
-    if ([string]$proc.StartTime.ToUniversalTime().Ticks -ne [string]$Record.startTicks) { return $false }
-    $info = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$Record.id)
-    return $info -and $info.ExecutablePath -eq $Record.executable -and $info.CommandLine.Contains([string]$Record.marker)
+    try {
+        if ([string]$proc.StartTime.ToUniversalTime().Ticks -ne [string]$Record.startTicks) { return $false }
+    } catch {
+        return $false
+    }
+    $info = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $processId) -ErrorAction SilentlyContinue
+    if (-not $info -or -not $info.CommandLine) { return $false }
+    return $info.ExecutablePath -eq $Record.executable -and ([string]$info.CommandLine).Contains([string]$Record.marker)
 }
 
 function Stop-OwnedProcess($Record) {
-    if (-not (Test-OwnedProcess $Record)) { return }
+    $rootId = Get-RecordProcessId $Record
+    if ($rootId -eq 0 -or -not (Test-OwnedProcess $Record)) { return }
     # Only descendants of our still-matching recorded process are eligible.
     $all = @(Get-CimInstance Win32_Process)
     $queue = New-Object 'System.Collections.Generic.List[int]'
-    $queue.Add([int]$Record.id)
+    $queue.Add($rootId)
     for ($i = 0; $i -lt $queue.Count; $i++) {
         foreach ($child in @($all | Where-Object { $_.ParentProcessId -eq $queue[$i] })) {
             if (-not $queue.Contains([int]$child.ProcessId)) { $queue.Add([int]$child.ProcessId) }
@@ -110,7 +124,14 @@ function Stop-OwnedProcess($Record) {
     for ($i = $queue.Count - 1; $i -ge 0; $i--) {
         $proc = Get-Process -Id $queue[$i] -ErrorAction SilentlyContinue
         $info = $all | Where-Object { $_.ProcessId -eq $queue[$i] } | Select-Object -First 1
-        if ($proc -and $info -and [math]::Abs(($proc.StartTime.ToUniversalTime() - $info.CreationDate.ToUniversalTime()).TotalMilliseconds) -lt 1) {
+        # A process that exited between the snapshot and here has no CreationDate
+        # and no StartTime; calling ToUniversalTime on either used to abort the
+        # whole stop pass, leaving the engine and guard running. Guard both.
+        if (-not $proc -or -not $info -or $null -eq $info.CreationDate) { continue }
+        $started = $null
+        try { $started = $proc.StartTime.ToUniversalTime() } catch { $started = $null }
+        if (-not $started) { continue }
+        if ([math]::Abs(($started - $info.CreationDate.ToUniversalTime()).TotalMilliseconds) -lt 1000) {
             Stop-Process -Id $proc.Id -ErrorAction SilentlyContinue
         }
     }

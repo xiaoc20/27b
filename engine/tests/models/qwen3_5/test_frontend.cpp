@@ -6,7 +6,6 @@
 #include "models/qwen3_5/frontend/media_cache.h"
 #include "models/qwen3_5/frontend/processor.h"
 #include "models/qwen3_5/frontend/test_access.h"
-#include "models/qwen3_5/frontend/rolling_anchor.h"
 #include "models/qwen3_5/frontend/tokenizer.h"
 #include "text/unicode.h"
 #include "text/structured_output.h"
@@ -21,7 +20,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <fstream>
 #include <future>
 #include <iostream>
@@ -1394,130 +1392,6 @@ int test_image_resize_rejection_policy() {
     return failures;
 }
 
-int test_experimental_kvmem_query_sources() {
-    struct EnvGuard {
-        std::string previous;
-        bool existed = std::getenv("NINFER_KVMEM_QUERY_MODE") != nullptr;
-        EnvGuard() { if (existed) previous = std::getenv("NINFER_KVMEM_QUERY_MODE"); }
-        static void set(const char* value) {
-#ifdef _WIN32
-            _putenv_s("NINFER_KVMEM_QUERY_MODE", value);
-#else
-            if (*value) setenv("NINFER_KVMEM_QUERY_MODE", value, 1);
-            else unsetenv("NINFER_KVMEM_QUERY_MODE");
-#endif
-        }
-        ~EnvGuard() { set(existed ? previous.c_str() : ""); }
-    } guard;
-    const auto frontend = make_frontend(resources(), false);
-    struct Observation {
-        std::vector<ninfer::TokenId> tokens;
-        std::vector<std::int32_t> positions;
-        std::int32_t begin, end;
-        std::string query;
-    };
-    using Turn = std::pair<ninfer::ChatRole, std::string>;
-    const auto inspect = [&](const char* mode, const std::vector<Turn>& turns) {
-        EnvGuard::set(mode);
-        ninfer::PromptInput input;
-        for (const auto& [role, text] : turns) {
-            ninfer::ChatMessage message;
-            message.role = role;
-            message.parts.push_back({.text = text});
-            input.messages.push_back(std::move(message));
-        }
-        const auto prepared = frontend.prepare(std::move(input));
-        const auto& data = FrontendFactory::inspect(prepared);
-        const auto query = data.query_span_begin >= 0 && data.query_span_end > data.query_span_begin
-            ? fixture_tokenizer().decode(std::span(data.token_ids).subspan(
-                data.query_span_begin, data.query_span_end-data.query_span_begin)) : std::string{};
-        return Observation{data.token_ids, data.positions, data.query_span_begin, data.query_span_end, query};
-    };
-    const std::vector<Turn> turns{
-        {ninfer::ChatRole::User, std::string(320, 'q') + " continue the current project"},
-        {ninfer::ChatRole::Assistant, "inspecting"},
-        {ninfer::ChatRole::Tool, "D:/example/old-corner/index.html\nold result"},
-        {ninfer::ChatRole::Assistant, "inspecting again"},
-        {ninfer::ChatRole::Tool, "D:/example/new-corner/index.html\n" + std::string(300, 't')}};
-    const auto legacy = inspect("", turns);
-    const auto unknown = inspect("invalid", turns);
-    const auto user = inspect("user-tail", turns);
-    const auto tool = inspect("latest-tool-head", turns);
-    int failures = check(legacy.begin == unknown.begin && legacy.end == unknown.end,
-                         "unknown query mode changed legacy selection");
-    failures += check(user.begin == legacy.end-64 && user.end == legacy.end,
-                      "bounded user query lost its exact final token rows");
-    failures += check(tool.begin > legacy.end && tool.end-tool.begin == 64 &&
-                          tool.query.find("D:/example/new-corner/index.html") != std::string::npos,
-                      "latest execution query did not select the newest tool path header");
-    for (const auto* selected : {&unknown, &user, &tool}) {
-        failures += check(selected->tokens == legacy.tokens && selected->positions == legacy.positions,
-                          "query selection modified target tokens or positions");
-    }
-    auto switched = turns;
-    switched.emplace_back(ninfer::ChatRole::User, "Switch to D:/example/another-project/");
-    const auto new_user = inspect("", switched);
-    const auto after_switch = inspect("latest-tool-head", switched);
-    failures += check(new_user.begin == after_switch.begin && new_user.end == after_switch.end,
-                      "old tool feedback overrode an intentional new user directory");
-    auto renamed = switched;
-    renamed.emplace_back(ninfer::ChatRole::Assistant, "renamed");
-    renamed.emplace_back(ninfer::ChatRole::Tool, "D:/example/renamed-project/app.js\nrename succeeded");
-    const auto after_rename = inspect("latest-tool-head", renamed);
-    failures += check(after_rename.query.find("renamed-project/app.js") != std::string::npos,
-                      "a tool-confirmed rename was replaced with an older path");
-    auto adjacent = turns;
-    adjacent.emplace_back(ninfer::ChatRole::Tool, "D:/example/adjacent-project/main.js\nnext result");
-    const auto after_adjacent = inspect("latest-tool-head", adjacent);
-    failures += check(after_adjacent.query.find("adjacent-project/main.js") != std::string::npos,
-                      "adjacent tool message boundaries selected an older result");
-    const std::vector<Turn> relevant_turns{
-        {ninfer::ChatRole::User, "Replace UNIQUE_VOLUME_ANCHOR in the settings file"},
-        {ninfer::ChatRole::Assistant, "reading settings"},
-        {ninfer::ChatRole::Tool, "D:/35427/paper-lantern/settings.js\nUNIQUE_VOLUME_ANCHOR=0.35"},
-        {ninfer::ChatRole::Assistant, "checking build"},
-        {ninfer::ChatRole::Tool, "D:/archive/build.log\nmesh checksum status=ok"}};
-    const auto related=inspect("related-tool-head",relevant_turns);
-    const auto relevant_legacy=inspect("",relevant_turns);
-    failures += check(related.query.find("settings.js")!=std::string::npos,
-                      "unrelated latest log replaced related query source");
-    failures += check(related.tokens==relevant_legacy.tokens && related.positions==relevant_legacy.positions,
-                      "related query changed prompt or positions");
-    auto related_switch=relevant_turns;
-    related_switch.emplace_back(ninfer::ChatRole::User,"Switch to D:/39572/new-project/app.js");
-    const auto switched_related=inspect("related-tool-head",related_switch);
-    const auto switched_legacy=inspect("",related_switch);
-    failures += check(switched_related.begin==switched_legacy.begin && switched_related.end==switched_legacy.end,
-                      "related query inherited a tool before new user");
-    auto tied=relevant_turns;
-    tied.emplace_back(ninfer::ChatRole::Assistant,"reading new settings");
-    tied.emplace_back(ninfer::ChatRole::Tool,"D:/39572/new-lantern/settings.js\nUNIQUE_VOLUME_ANCHOR=0.35");
-    failures += check(inspect("related-tool-head",tied).query.find("new-lantern")!=std::string::npos,
-                      "equal related source scores did not prefer latest evidence");
-    for (const char* mode : {"", "user-tail", "latest-tool-head", "related-tool-head"}) {
-        // The official template rejects a system-only conversation before preparation.
-        // A permissive template lets this exercise stale-query clearing itself.
-        const auto permissive = make_frontend(resources(
-            "{% for m in messages %}{{ '<|im_start|>' + m.role + '\\n' + m.content + "
-            "'<|im_end|>\\n' }}{% endfor %}"), false);
-        EnvGuard::set(mode);
-        ninfer::PromptInput input;
-        ninfer::ChatMessage message;
-        message.role = ninfer::ChatRole::System;
-        message.parts.push_back({.text = "only policy"});
-        input.messages.push_back(std::move(message));
-        const auto prepared = permissive.prepare(std::move(input));
-        const auto& no_user = FrontendFactory::inspect(prepared);
-        failures += check(no_user.query_span_begin == -1 && no_user.query_span_end == -1,
-                          "a request without a user inherited a stale query span");
-    }
-    const auto short_legacy = inspect("", {{ninfer::ChatRole::User, "short"}});
-    const auto short_user = inspect("user-tail", {{ninfer::ChatRole::User, "short"}});
-    failures += check(short_legacy.begin == short_user.begin && short_legacy.end == short_user.end,
-                      "bounded query changed a short user span");
-    return failures;
-}
-
 int test_explicit_leading_instruction_cache_boundary() {
     const Frontend frontend           = make_frontend(resources(), false);
     constexpr std::string_view stable = "stable cache section.";
@@ -1733,98 +1607,6 @@ int test_engine_automatic_long_anchor_spacing() {
     // anchors, so the grid must skip some of the short tail messages.
     failures += check(!anchors.empty() && anchors.size() < boundaries.size(),
                       "spacing did not thin the anchor grid");
-    return failures;
-}
-
-int test_engine_rolling_long_anchor_opportunities() {
-    struct EnvGuard {
-        std::string previous;
-        bool existed;
-        EnvGuard() : existed(std::getenv("NINFER_C2_ROLLING_ANCHOR") != nullptr) {
-            if (existed) previous = std::getenv("NINFER_C2_ROLLING_ANCHOR");
-        }
-        static void set(const char* value) {
-#ifdef _WIN32
-            _putenv_s("NINFER_C2_ROLLING_ANCHOR", value);
-#else
-            setenv("NINFER_C2_ROLLING_ANCHOR", value, 1);
-#endif
-        }
-        ~EnvGuard() {
-#ifdef _WIN32
-            _putenv_s("NINFER_C2_ROLLING_ANCHOR", existed ? previous.c_str() : "");
-#else
-            if (existed) setenv("NINFER_C2_ROLLING_ANCHOR", previous.c_str(), 1);
-            else unsetenv("NINFER_C2_ROLLING_ANCHOR");
-#endif
-        }
-    } guard;
-    FrontendOptions options;
-    options.vision_enabled = false;
-    options.max_context = 8192;
-    options.automatic_long_anchors = 2;
-    options.long_anchor_min_spacing_tokens = 64;
-    const auto input = [] {
-        ninfer::PromptInput p;
-        for (int i = 0; i < 4; ++i) {
-            ninfer::ChatMessage m;
-            m.role = ninfer::ChatRole::User;
-            m.parts.push_back({.kind=ninfer::MessagePartKind::Text,
-                               .text=std::string(100, 'a'+i),.media={}});
-            p.messages.push_back(std::move(m));
-        }
-        p.options.enable_thinking = false;
-        return p;
-    };
-    const auto frontend = make_frontend(resources(), options);
-    guard.set("0");
-    const auto old = frontend.prepare(input());
-    const auto& a = FrontendFactory::inspect(old);
-    guard.set("1");
-    const auto current = frontend.prepare(input());
-    const auto& b = FrontendFactory::inspect(current);
-    using namespace ninfer::models::qwen3_5::detail;
-    const auto rolling = std::find_if(b.context_cache.opportunities.begin(),
-                                     b.context_cache.opportunities.end(), is_rolling_long_anchor);
-    int failures = 0;
-    failures += check(a.token_ids == b.token_ids && a.token_types == b.token_types &&
-                          a.positions == b.positions &&
-                          a.identity.rewrite_execution_frontiers == b.identity.rewrite_execution_frontiers,
-                      "rolling candidate changed model-facing token/position identity");
-    failures += check(rolling != b.context_cache.opportunities.end(),
-                      "append catch-up opportunity missing");
-    if (rolling != b.context_cache.opportunities.end()) {
-        const auto frontier = rolling->frontier;
-        failures += check(frontier < b.token_ids.size() &&
-                              b.token_ids.size() - frontier < options.long_anchor_min_spacing_tokens,
-                          "catch-up candidate is not the near-tail structural boundary");
-        failures += check(rolling_long_anchor_due(frontier, frontier-1, 64, 0),
-                          "reachable catch-up candidate was rejected");
-        failures += check(!rolling_long_anchor_due(frontier, frontier-1, 64, frontier-63),
-                          "short append would repeatedly capture state images");
-        auto marked=input();
-        marked.context_cache.markers.push_back({.after_message_count=4,
-            .kind=ninfer::PromptCacheMarkerKind::PrivateLongAnchor,
-            .location=ninfer::PromptCacheMarkerLocation::MessageBoundary});
-        const auto explicit_prompt=frontend.prepare(std::move(marked));
-        const auto& explicit_data=FrontendFactory::inspect(explicit_prompt);
-        failures += check(std::none_of(explicit_data.context_cache.opportunities.begin(),
-                                      explicit_data.context_cache.opportunities.end(),is_rolling_long_anchor),
-                          "explicit tail marker was replaced by throttled automatic marker");
-    }
-    options.automatic_long_anchors = 0;
-    const auto disabled = make_frontend(resources(),options).prepare(input());
-    const auto& d=FrontendFactory::inspect(disabled);
-    failures += check(std::none_of(d.context_cache.opportunities.begin(),
-                                  d.context_cache.opportunities.end(),is_rolling_long_anchor),
-                      "rolling enabled with zero anchor capacity");
-    options.automatic_long_anchors=2;
-    options.long_anchor_min_spacing_tokens=0;
-    const auto unspaced=make_frontend(resources(),options).prepare(input());
-    const auto& u=FrontendFactory::inspect(unspaced);
-    failures += check(std::none_of(u.context_cache.opportunities.begin(),
-                                  u.context_cache.opportunities.end(),is_rolling_long_anchor),
-                      "legacy zero-spacing grid changed");
     return failures;
 }
 
@@ -3218,10 +3000,8 @@ int main() {
     failures += test_template_media_contract();
     failures += test_image_resize_rejection_policy();
     failures += test_explicit_leading_instruction_cache_boundary();
-    failures += test_experimental_kvmem_query_sources();
     failures += test_engine_automatic_long_anchor_opportunities();
     failures += test_engine_automatic_long_anchor_spacing();
-    failures += test_engine_rolling_long_anchor_opportunities();
     failures += test_media_admission_uses_aggregate_resources(frontend);
     failures += test_multimodal_prompt_over_removed_32k_cap(frontend);
     failures += test_attention_pairs_are_diagnostic(frontend);
