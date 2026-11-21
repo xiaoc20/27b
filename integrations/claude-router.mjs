@@ -39,6 +39,7 @@ const LOCAL_MODELS = (process.env.CLAUDE_ROUTER_LOCAL_MODELS || 'local-27b,qwen3
 const FALLBACK_PROVIDER = process.env.CLAUDE_ROUTER_FALLBACK_PROVIDER || '';
 const CC_DB = process.env.CLAUDE_ROUTER_CC_DB || path.join(os.homedir(), '.cc-switch', 'cc-switch.db');
 const LOG = process.env.CLAUDE_ROUTER_LOG || path.join(process.cwd(), 'runtime', 'logs', 'claude-router.log');
+const LOCAL_CONFIG = process.env.CLAUDE_ROUTER_LOCAL_CONFIG || path.join(process.cwd(), 'config', 'claude-router-local.json');
 const MAX_BODY = 64 * 1024 * 1024;
 const UPSTREAM_TIMEOUT_MS = Number(process.env.CLAUDE_ROUTER_TIMEOUT_MS || 900_000);
 
@@ -67,6 +68,51 @@ function isRouterUrl(value) {
   } catch {
     return false;
   }
+}
+
+/** Model-specific tuning file; re-read per request so edits apply live. */
+export function readLocalTuning() {
+  try {
+    return JSON.parse(fs.readFileSync(LOCAL_CONFIG, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function appendSystemText(system, text) {
+  if (Array.isArray(system)) return [...system, { type: 'text', text }];
+  if (typeof system === 'string' && system.trim()) return [{ type: 'text', text: system }, { type: 'text', text }];
+  return [{ type: 'text', text }];
+}
+
+/**
+ * Apply the local 27B tuning to one Anthropic request body.  Cloud bodies are
+ * never touched.  The allowlist and prompt live in config/claude-router-local.json
+ * so the user can iterate without editing code.
+ * @param payload - parsed Anthropic request
+ * @returns short diagnostics for the log
+ */
+export function applyLocalTuning(payload) {
+  if (payload === null || typeof payload !== 'object') return 'tools=?';
+  const tuning = readLocalTuning();
+  let note = '';
+  const tools = Array.isArray(payload.tools) ? payload.tools : [];
+  if (Array.isArray(tuning.toolAllowlist) && tuning.toolAllowlist.length > 0) {
+    const allow = new Set(tuning.toolAllowlist.map(String));
+    const before = tools.length;
+    payload.tools = tools.filter(tool => allow.has(String(tool?.name ?? '')));
+    note = `tools=${before}->${payload.tools.length}`;
+  } else {
+    note = `tools=${tools.length}`;
+  }
+  if (typeof tuning.appendSystemPrompt === 'string' && tuning.appendSystemPrompt.trim()) {
+    payload.system = appendSystemText(payload.system, tuning.appendSystemPrompt);
+    note += ` sys+${tuning.appendSystemPrompt.length}ch`;
+  }
+  if (tuning.logToolNames !== false) {
+    note += ` names=${tools.map(tool => String(tool?.name ?? '')).join(',')}`;
+  }
+  return note;
 }
 
 /**
@@ -200,11 +246,20 @@ const server = http.createServer(async (request, response) => {
   }
 
   let model = '';
+  let payload = null;
   if (body.length > 0) {
-    try { model = String(JSON.parse(body.toString('utf8'))?.model ?? ''); } catch { /* keep empty */ }
+    try {
+      payload = JSON.parse(body.toString('utf8'));
+      model = String(payload?.model ?? '');
+    } catch { /* keep empty */ }
   }
 
   const local = isLocalModel(model);
+  let tuningNote = '';
+  if (local && payload !== null) {
+    tuningNote = applyLocalTuning(payload);
+    body = Buffer.from(JSON.stringify(payload));
+  }
   const fallback = local ? null : readFallbackProvider();
   if (!local && fallback === null) {
     anthropicError(response, 503,
@@ -229,7 +284,7 @@ const server = http.createServer(async (request, response) => {
     response.writeHead(upstreamResponse.statusCode || 502, upstreamResponse.headers);
     upstreamResponse.pipe(response);
     upstreamResponse.on('error', () => response.destroy());
-    log(`model=${model || '-'} route=${local ? 'local' : `cloud:${fallback.name || fallback.id}`} status=${upstreamResponse.statusCode} ms=${Date.now() - started} bytes=${body.length}`);
+    log(`path=${requestPath} model=${model || '-'} route=${local ? 'local' : `cloud:${fallback.name || fallback.id}`} status=${upstreamResponse.statusCode} ms=${Date.now() - started} bytes=${body.length}${tuningNote ? ` ${tuningNote}` : ''}`);
   });
 
   proxyRequest.on('timeout', () => {
