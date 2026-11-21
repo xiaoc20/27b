@@ -134,6 +134,7 @@ const entries = [
     { id: 'tool-call-recovery', name: moduleURL('local-agent/tool-call-recovery.mjs') },
     { id: 'edit-guard', name: moduleURL('local-agent/edit-guard.mjs'),
       disabled: cfg.EditGuard === false },
+    { id: 'delete-session', name: moduleURL('local-agent/delete-session.mjs') },
     { id: 'mcp-browser', name: '@deepseek-ai/dsh-mcp-client', config: {
       serverName: 'browser', transport: 'stdio', command: process.execPath,
       args: [path.join(dsh, 'local-web/browser-server.mjs')], cwd: path.join(dsh, 'local-web'),
@@ -152,7 +153,7 @@ const entries = [
 const patchFile = path.join(profile, 'cordis.patch.yml');
 const previous = document(patchFile, []);
 // Retired ids stay owned so an upgrade removes their old loader entries.
-const owned = new Set(['web', 'web-search-deepseek', 'web-fetch-http', 'repeat-tool-reminder', 'ui-trajectory', 'ui-model-selection', 'web-local', 'initial-context-order', 'todo-completion', 'tool-grounded-execution', 'tool-call-recovery', 'state-card', 'edit-guard', 'task-ledger', 'mcp-browser', 'mcp-docs']);
+const owned = new Set(['web', 'web-search-deepseek', 'web-fetch-http', 'repeat-tool-reminder', 'ui-trajectory', 'ui-model-selection', 'web-local', 'initial-context-order', 'todo-completion', 'tool-grounded-execution', 'tool-call-recovery', 'state-card', 'edit-guard', 'delete-session', 'task-ledger', 'mcp-browser', 'mcp-docs']);
 const keep = previous.flatMap(entry => {
   if (owned.has(entry.id)) return [];
   if (entry.insert) { const insert = entry.insert.filter(row => !owned.has(row.id)); return insert.length ? [{ ...entry, insert }] : []; }
