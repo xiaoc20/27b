@@ -1,0 +1,119 @@
+# DSH 本地改动审计（基线 0.1.5-rc.3）
+
+> 目的：区分「官方 0.1.5-rc.3 已有」「本地整文件补丁」「本地插件/配置」，
+> 为升级到最新桌面端做可移植性评估。本文只记录事实与建议，不改运行环境。
+
+## 基线
+
+- 官方包：`@deepseek-ai/dsh@0.1.5-rc.3`（`integrations/dsh/package.json`）。
+- 本地安装：同版本，但 `scripts/configure-dsh.mjs` 会把部分官方包整文件替换，并在
+  `runtime/dsh-home/profiles/web/cordis.patch.yml` 注入本地插件。
+- 官方默认 web profile 可用 `dsh --profile web --dump-default-config` 导出。
+
+## 官方 0.1.5-rc.3 已经有的（不要重复实现）
+
+- `compaction-basic`、`tool-result-pruner`：压缩与工具结果裁剪。
+- `repeat-tool-reminder`：重复工具调用提醒。
+- `web`、`web-search-deepseek`、`web-fetch-http`：官方搜索/抓取。
+- `ui-trajectory`、`ui-model-selection`、`ui-plan`、`ui-approval`、`ui-attachment`、
+  `ui-workspace`、`ui-skill`、`ui-subagent`、`ui-schedule` 等 UI 包。
+- `agent-instructions`、`agent-presets`、`session-title*`、`jobs`、`user-questions` 等。
+
+## 本地改动清单
+
+### A. 官方包整文件补丁（升级最大障碍）
+
+| 目标 | 变更 | 目的 | 可移植性 |
+|---|---|---|---|
+| `dsh-compaction-basic/lib/index.js` | 45,981 B → 50,680 B，7 个 hunk | compaction 区间落盘（`dumpShadowedRegion`）、system head 禁止被压缩、若干防御性检查 | **低**：整文件替换，最新版 API 一变就失效 |
+| `dsh-compaction-tool-result-pruner/lib/index.js` | 7,620 B → 12,724 B，2 个 hunk | 工具结果**产生时**裁剪 + 完全重复结果折叠，保住 prefix cache | **低**：整文件替换；但思路有价值，应优先找上游等价能力或改成插件 |
+| `dsh-client-ui-workspace/lib/client.js` | 官方原包 → 131,365 B | 会话菜单增加「删除会话」，POST `/local/delete-session` | **低**：依赖 web 前端 bundle + webServer 路由；桌面端无监听端口时不可用 |
+| `dsh-web-frontend/dist/index.html` | 官方 → 10,102 B，+约 276 行 CSS | 侧边栏自适应、隐藏工作区栏目/trajectory、模型/思考强度选择器宽度 | **很低**：类名 hash 一变就碎；桌面端通常不需要 |
+
+### B. 本地插件（profile 级，可移植性较好）
+
+- `local-web/request-router.mjs`：pre-step 注入精确算术、时效事实、停止搜索提示。
+- `local-web/unverified-guard.mjs`：无证据时强制纠正价格/日期/版本。
+- `local-web/web-provider.mjs` + `facts.mjs` / `google.mjs` / `devsearch.mjs` / `proxy.mjs`：
+  本地搜索、汇率/天气/贵金属/BTC、Google News、GitHub/npm/HF 开发者搜索。
+- `local-web/docs-index.mjs` / `docs-server.mjs`：本地文档 RAG（MCP `docs_search`/`docs_read`）。
+- `local-web/browser-*.mjs`：浏览器 MCP。
+- `local-agent/read-document.mjs`：Office/PDF 文本提取。
+- `local-agent/edit-guard.mjs`、`tool-grounded-execution.mjs`、`tool-call-recovery.mjs`：
+  工具可靠性增强。
+- `local-agent/delete-session.mjs`：真删会话 + `api-session/removed`；依赖 webServer。
+- `local-agent/initial-context-order.mjs`：默认 disabled，当前未启用。
+
+### C. 配置/启动
+
+- `scripts/configure-dsh.mjs`：
+  - 固定 provider `ninfer-local`，指向 guard `1236`，设置模型名/上下文/vision/思考强度。
+  - 禁用 `web-search-deepseek`、`web-fetch-http`、`ui-trajectory`、`repeat-tool-reminder`。
+  - 注入 `web-local`、`initial-context-order`、`tool-grounded-execution`、
+    `tool-call-recovery`、`edit-guard`、`delete-session`、`mcp-browser`、`mcp-docs`。
+  - 清理退役 id（`task-ledger`/`state-card`/`todo-completion` 等）。
+- `runtime/dsh-home/profiles/web/cordis.patch.yml`：手工追加 `request-router`、
+  `unverified-guard`、`mcp-exa`、`read-document`（带 `?v=` 缓存破坏参数）。
+- `runtime/dsh-home/AGENTS.md`：本地联网/文档/回答规则。
+- `start.ps1`：先 guard 后 dsh，dsh 失败只回收 dsh；`GUARD_MAX_TOKENS=500000`。
+
+### D. 外部 guard
+
+- `integrations/cache_guard.mjs`（1236）：消息收缩/修复、ETA 压缩、prefix cache 保护。
+- 不在 dsh 包内；桌面端若直连引擎，默认不会经过它。
+
+## 哪些思路不一定对（建议重新评估）
+
+1. **整文件替换官方包**：目前升级 dsh 的最大障碍。除确有必要的 compaction/pruner
+   行为外，其余应改为插件/配置。
+2. **前端 CSS 整文件补丁**：依赖构建后的类名 hash，维护成本高；桌面端应丢弃。
+3. **禁用 `repeat-tool-reminder`**：可能让 27B 在工具循环里更早跑飞；建议在新版上
+   重新测试后再决定。
+4. **`delete-session` 的客户端 bundle 补丁**：web 专用；桌面端无 `/local/delete-session`
+   路由时应改为桌面原生会话管理或直接放弃。
+5. **`initial-context-order` 默认关闭**：保留但不用，建议删除或明确启用。
+6. **`cache_guard`**：与上游 compaction/pruner 可能重叠；需要 A/B 验证是否仍有收益。
+7. **禁用官方 web 搜索/抓取**：本地 `web-provider` 失败时没有回退；建议保留官方路径
+   作为 fallback，或在新版中验证本地路径的稳定性。
+
+## 保留 / 测试 / 丢弃建议
+
+- **优先保留并移植**：`request-router`、`web-provider` + facts/search、docs RAG、
+  `read-document`、`mcp-exa`、`mcp-browser`、`mcp-docs`、模型 provider 配置。
+- **必须测试后再定**：compaction-basic 补丁、tool-result-pruner 补丁、
+  `cache_guard`、`tool-grounded-execution`、`edit-guard`、`tool-call-recovery`、
+  `repeat-tool-reminder` 是否禁用。
+- **建议丢弃/仅 web 保留**：前端 CSS 补丁、`delete-session` 客户端补丁（桌面端）、
+  `initial-context-order`。
+- **移植原则**：优先 profile 插件/MCP，不要整文件替换；本地插件保持独立目录，
+  通过 `cordis.patch.yml` 挂载，升级时只改版本与挂载点。
+
+## 测试计划
+
+### Phase 0：当前 0.1.5-rc.3 基线（已完成）
+
+- 本地插件单测全通过：delete-session、request-router、docs-index、facts、arith、
+  calc、devsearch、unverified-guard。
+- 待做：web 端到端冒烟（模型短问答、router 算术、docs_search、长会话 compaction、
+  delete-session）。
+
+### Phase 1：0.1.5-rc.3 清理版（不改当前运行环境）
+
+- 在独立 `DSH_HOME` / 独立 checkout 中：官方包 + 仅本地插件挂载，不使用整文件 UI 补丁。
+- 逐项 A/B：compaction 补丁、pruner 补丁、cache_guard、repeat-tool-reminder。
+- 验收：短问答、工具调用、router 事实/算术、docs RAG、长会话压缩与恢复。
+
+### Phase 2：最新桌面端（隔离 DSH_HOME）
+
+- 官方桌面预览安装到独立目录/`DSH_HOME`，不碰当前 `~/.codex` 与现有 dsh web。
+- 先接本地模型（guard 1236 或引擎 1234），跑短问答/工具调用。
+- 按 Phase 1 的保留清单逐个移植插件；每移植一个跑对应测试。
+- 桌面端无 webServer 的功能（delete-session 路由、前端 CSS）单独决定替代方案或放弃。
+- 保持当前 web profile 可回滚；确认桌面端稳定后再切换。
+
+## 回滚
+
+- 当前 dsh 安装：`integrations/dsh/node_modules` 已有 `.ninfer-original` 的补丁备份；
+  前端 index.html 和 client.js 建议在改动前另存。
+- `runtime/dsh-home` 与 `scripts/configure-dsh.mjs` 改动前备份。
+- 桌面端始终使用独立 `DSH_HOME`，不覆盖现有 web profile。
