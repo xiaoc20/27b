@@ -1,0 +1,3 @@
+- insert:
+    - id: tool-result-at-occurrence
+      name: '@local/tool-result-at-occurrence'

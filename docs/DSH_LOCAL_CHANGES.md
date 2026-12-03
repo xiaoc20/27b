@@ -325,12 +325,62 @@ $env:DSH_HOME='E:\ai\dsh-desktop-test'
 `injected="freshness: 4 sources pre-fetched"`；普通 `你好` 一轮后 guard 记录
 `verification-scan ... claim=false`，没有误触发。测试会话已用「删除会话」按钮清理。
 
+## 桌面端移植：occurrence-time 工具结果裁剪（2026-12-04，已验证）
+
+`integrations/dsh/local-plugins/tool-result-at-occurrence/`，包名
+`@local/tool-result-at-occurrence`，不替换官方 pruner。
+
+### 为什么不用原来的整文件 patch
+
+先比较了四条路：
+
+| 方案 | 时机 | 问题 |
+|---|---|---|
+| 上游 `dsh-compaction-tool-result-pruner` | 压缩触发时 | 完整结果已经发过一次，prefix cache 已经付过费；替换旧结果会让从改动点开始的缓存失效 |
+| 本地 0.1.5 整文件 patch | `session/event` 后追加 replacement | 依赖 session surface 内部结构，升级易碎 |
+| 原生终端 `maxResultBytes` | 工具返回时 | 默认 262144 字节太高，且只管终端，不管 MCP/web |
+| **`tools/post-execute` 改 content**（选用） | 结果提交前 | 官方扩展点；只改模型可见投影，保留 `value`/`meta`/错误身份；不产生额外事件 |
+
+`tools/post-execute` 的 `accept { content }` 正好在 tool/result 落盘前替换内容，所以第一次
+发给模型的就是裁剪后的版本，prefix cache 不需要回退。
+
+### 策略（刻意保守）
+
+- **先去重，再裁剪**。
+- 去重只处理“全 text block、同 agent、错误状态相同”的结果；mixed content（图片等）不折叠，
+  避免用相同文本遮住不同图片。每个 agent 的摘要表上限 512 条。
+- 摘要前做归一化：去 ANSI、CRLF→LF、去掉 pwsh/bash 的
+  `[output truncated; full output: <每次不同的临时路径>]` 尾注。否则重复命令因为临时路径不同
+  永远算不上“相同输出”。
+- 裁剪默认 `thresholdChars=8192 / headChars=4096 / tailChars=1024`，与上游一致。
+- **豁免** `read`、`read_image`、`docs_read`、`mcp__docs__docs_read`、`web_fetch`、
+  `web_search`：这些是模型主动要的文件/资料内容，发生时就砍掉中段会直接损害任务；只对它们
+  做完全重复折叠。终端、MCP 工具等噪声输出才裁剪。
+- 跳过 nested dispatch（`exec.parent` 存在）和无 agent 的直接调用。
+- 可用环境变量关闭/调整：`DSH_PRUNE_AT_OCCURRENCE=0`、`DSH_DEDUPE_TOOL_RESULTS=0`、
+  `DSH_PRUNE_THRESHOLD_CHARS`、`DSH_PRUNE_HEAD_CHARS`、`DSH_PRUNE_TAIL_CHARS`、
+  `DSH_PRUNE_EXEMPT_TOOLS`、`DSH_DEDUPE_MIN_CHARS`、`DSH_DEDUPE_CACHE_LIMIT`；
+  `DSH_TOOL_PRUNE_LOG` 记录 `keep/prune/dedupe` 元数据（不记录正文）。
+
+### 实测
+
+同一会话连续两轮运行 3000 行输出命令（要求保留输出，不能加 `Out-Null`）：
+
+| 轮次 | 工具结果 | 处理 | 本轮用时 |
+|---|---|---|---|
+| 第一轮 | 64,138 字符 | `prune` → 5,159 字符 | 27 s |
+| 第二轮 | 64,138 字符（临时路径不同） | `dedupe` → 615 字符指针 | 3 s |
+
+两轮合计 token 从对比运行的约 107K 降到 52.7K，缓存命中 74%–85%。`tool-prune.log` 里
+`event=prune/dedupe` 的 `charsBefore/charsAfter` 与上表一致。测试会话已用「删除会话」按钮清理。
+
+注意：模型可能自作主张给命令加 `| Out-Null`，这样结果本来是 `(no output)`，测不到裁剪；
+测试提示必须明确“不要 Out-Null/重定向，并保留输出”。
+
 ### 暂不移植
 
 - `edit-guard`、`tool-call-recovery`：0.2.2 已有 `dsh-fs-observation-policy` 与 agent-loop
   的未完成调用处理，先不重复。
-- `tool-result-pruner` 的 occurrence-time/dedupe：本地是整文件 patch，依赖 session surface
-  内部结构；要移植需重写成 `tools/post-execute`/`session/event` 插件，先不动。
 - `read-document`：依赖 `@deepseek-ai/dsh-tools` + `fflate`，且上游 Office kit 是否够用尚未
   实测；有明确 Office 文本需求再上。
 - `unverified-guard` 的失败分支目前只做了纯函数单测和正常轮 smoke，尚未人为制造“预取失败”
