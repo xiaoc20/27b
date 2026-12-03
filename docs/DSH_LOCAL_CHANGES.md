@@ -154,3 +154,51 @@
 | cache_guard | 上游 compaction/prefix-cache 感知 | 先 A/B；可能丢弃 |
 
 **结论**：优先移植 docs RAG（MCP）、read-document（按需）、request-router/unverified-guard（先测量）；把 pruner 的 occurrence-time 逻辑改成 0.2.2 的 `tools/post-execute` 插件；其余整文件补丁、UI 补丁、重复的上游能力不移植。
+
+## 0.2.2 桌面端已验证：docs RAG（2026-12-04）
+
+已确认可用，保留。desktop profile 的 `mcp-manager` 配置（`$DSH_HOME/profiles/desktop/cordis.patch.yml`）：
+
+```yaml
+- id: mcp-manager
+  config:
+    servers:
+      docs:
+        transport: stdio
+        command: "C:/Program Files/nodejs/node.exe"
+        args:
+          - "E:/ai/ninfer/integrations/dsh/local-web/docs-server.mjs"
+        cwd: "E:/ai/ninfer/integrations/dsh/local-web"
+        env:
+          TEMP: "E:/ai/ninfer/runtime/temp"
+          TMP: "E:/ai/ninfer/runtime/temp"
+        toolCallTimeoutMs: 30000
+        startupTimeoutMs: 30000
+        enabled: true
+```
+
+同时禁用全局 MCP resources 工具，避免模型误走 `list_mcp_resources`：
+
+```yaml
+- id: mcp-resources
+  disabled: true
+```
+
+`$DSH_HOME/AGENTS.md` 需要明确规则（新会话才加载）：
+
+```markdown
+# 本地文档检索
+- 用户问“本地文档 / 教程 / 我们以前怎么配置 / 项目文档”时，使用 MCP 工具 `mcp__docs__docs_search`。
+- 不要用 `grep` / `glob` 搜工作区代替，也不要用 `list_mcp_resources`；`docs` 服务没有 MCP resources，只有工具。
+- `docs_search` 用短关键词（中文直接搜，max 5），命中后用 `mcp__docs__docs_read` 读对应文件和段落，引用时给出 path、heading、line。
+- 索引覆盖 `D:\AI使用教程`、`E:\ai\ninfer\docs`、`C:\Users\xiaocheng20\Documents`。
+```
+
+实测（新会话）：
+
+- 工具数 36（base 33 + docs 3，resources 3 已移除）
+- `docs_search` 3 次、`docs_read` 4 次
+- 最终 1,124 token / 13.9 s / cache 98%，引用 `D:\AI使用教程\教程合集.html` 等原文
+- 旧会话（未加载 AGENTS.md）用 grep/glob/read，最终 2,079 token / 27.7 s
+
+结论：docs RAG 对本地 Markdown/HTML 文档有价值，保留；`mcp-resources` 禁用；AGENTS.md 规则必须在新会话生效。下一步只在实测到缺口时再考虑 router/unverified-guard，不盲目移植。
