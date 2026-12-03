@@ -353,6 +353,13 @@ export async function purgePending(ctx) {
 
 /** @param ctx - host context carrying the command registry. */
 export function apply(ctx) {
+  ctx.inject?.(['webServer'], webCtx => {
+    webCtx.effect(() => webCtx.webServer.register({
+      kind: 'exact',
+      path: DELETE_ROUTE,
+      handler: createDeleteRoute(webCtx),
+    }), `delete-session: POST ${DELETE_ROUTE}`);
+  });
   ctx.effect(() => {
     const timer = setTimeout(() => {
       purgePending(ctx).catch(() => { /* keep tombstones for the next start */ });

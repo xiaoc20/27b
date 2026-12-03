@@ -205,15 +205,24 @@
 
 ## 桌面端删除会话插件（2026-12-04，已验证）
 
-上游 0.2.2 只有归档，没有永久删除；本插件用 **斜杠命令** `/delete-session`，不改官方前端 bundle。
+上游 0.2.2 只有归档，没有永久删除；本插件提供 **斜杠命令** `/delete-session` 和
+**会话右键/⋯ 菜单按钮「删除会话」**，不改官方前端 bundle。
 
 ### 包结构
 
 `integrations/dsh/local-plugins/delete-session/`
 
-- `package.json`：`@local/delete-session`，带
+- `package.json`：`@local/delete-session`，同时声明 host bundle 和 client half：
   ```json
-  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+  "exports": {
+    ".": "./index.mjs",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web" }
+  }
   ```
 - `cordis.patch.yml`：**必须用 `insert`**，顶层行会被当成覆盖已有 id：
   ```yaml
@@ -221,7 +230,17 @@
       - id: delete-session
         name: '@local/delete-session'
   ```
-- `index.mjs`：命令实现。基于旧 `local-agent/delete-session.mjs`，移除了 webServer 路由，改为自包含 `resolveDshHome()`；`removeSession` 额外清理 `storages/session_projcache/sessions/<id>.json`。
+- `index.mjs`：host 半。命令实现基于旧 `local-agent/delete-session.mjs`，改为自包含
+  `resolveDshHome()`；`removeSession` 额外清理
+  `storages/session_projcache/sessions/<id>.json`。`apply()` 同时注册
+  `POST /local/delete-session`，供菜单按钮调用。
+- `client.js`：手写的 dsh classic client bundle，`ctx.contextMenus.register({ target: 'session' })`
+  增加「删除会话」动作。它通过 `ctx.sessions.list` 里 `retainedBy.mainView > 0` 识别
+  当前主视图会话，只保护这一个；最近切走、仍被内存保留的会话仍可删除。按钮点击后 POST
+  `{ id, currentId }`，成功/失败都用 `ctx.contextMenus.notify` 提示。
+- host 路由只拒绝 `id === currentId`，不再用 `sessions.get(id) !== undefined` 当“打开中”：
+  切走的历史会话在桌面端仍会被保留，用它判断会让按钮几乎删不掉任何会话。被打开的非当前
+  会话如果文件被 Windows 锁住，`removeSession` 会退回归档 + tombstone。
 
 ### 安装到 desktop profile
 
@@ -232,12 +251,13 @@ $env:DSH_HOME='E:\ai\dsh-desktop-test'
 
 然后把 `@local/delete-session` 加入 `profiles/desktop/package.json` 的 `dsh.profile.bundles`（安装时若包已带 `dsh.bundle`，manager 会自动选中；本机因先装后加 manifest，手工补选）。已安装副本在 `profiles/desktop/node_modules/@local/delete-session/`。
 
-**注意**：如果修改了包内文件而安装方式是 `file:`，pnpm 复制的是快照；需要重新 `remove` + `add`，或手动把 `package.json`/`cordis.patch.yml`/`index.mjs` 同步到安装副本。
+**注意**：如果修改了包内文件而安装方式是 `file:`，pnpm 复制的是快照；需要重新 `remove` + `add`，或手动把 `package.json`/`cordis.patch.yml`/`index.mjs`/`client.js` 同步到安装副本。client half 由 host 的 client-modules 扫描 `dsh.client` 后自动提供，不需要单独的 bundle 行；改完 `client.js` 要重启桌面端（或等 HMR）才生效。
 
 ### 使用
 
 - `/delete-session`：列出最近会话（当前/打开中标记），不删除。
 - `/delete-session <标题片段|session-id>`：永久删除匹配的唯一会话。
+- 会话行右键（或行尾 ⋯ 菜单）→「删除会话」：按钮删除；当前主视图会话会被拦下并提示。
 - 当前正在运行的会话拒绝删除。
 - 文件被 Windows 锁住时退回归档 + tombstone，下次 dsh 启动 5 秒后 purge。
 
@@ -246,4 +266,10 @@ $env:DSH_HOME='E:\ai\dsh-desktop-test'
 - 新会话才能拿到最新命令目录；旧会话缓存可能看不到命令。
 - 插件页显示 `@local/delete-session` `data-plugin-status="running"`。
 - 斜杠菜单出现 `delete-session`。
-- 端到端：新建一次性会话「删除测试」→ 切回文档会话 → `/delete-session session-e44e865c-...` → UI 显示 `已永久删除会话「删除测试」...`，目标目录 `exists=false`。
+- 端到端（命令）：新建一次性会话「删除测试」→ 切回文档会话 → `/delete-session session-e44e865c-...` → UI 显示 `已永久删除会话「删除测试」...`，目标目录 `exists=false`。
+- 端到端（按钮，2026-12-04）：新建会话「仅回复OK」→ 在会话行右键，菜单出现「删除会话」；
+  当前会话点击 → toast「不能删除当前打开的会话，请先切换到其他会话」且文件仍在；
+  切到另一会话后再点 → toast「已永久删除会话」，行消失，目标目录 `exists=false`。
+- **手动启动桌面端的坑**：必须带 `NINFER_LOCAL_KEY=local`（用户环境变量已设置，但从旧进程
+  继承的 shell 可能没有）。缺这个变量时 `llm-pi-ai` 因 `MISSING_CREDENTIAL` 被跳过，模型
+  选择器只剩云端 DeepSeek；带上后显示 `NInfer IQ3_S 27B / Medium`。
