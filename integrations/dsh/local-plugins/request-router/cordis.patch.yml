@@ -1,0 +1,3 @@
+- insert:
+    - id: request-router
+      name: '@local/request-router'

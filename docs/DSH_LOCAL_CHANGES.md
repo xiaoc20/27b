@@ -273,3 +273,65 @@ $env:DSH_HOME='E:\ai\dsh-desktop-test'
 - **手动启动桌面端的坑**：必须带 `NINFER_LOCAL_KEY=local`（用户环境变量已设置，但从旧进程
   继承的 shell 可能没有）。缺这个变量时 `llm-pi-ai` 因 `MISSING_CREDENTIAL` 被跳过，模型
   选择器只剩云端 DeepSeek；带上后显示 `NInfer IQ3_S 27B / Medium`。
+
+## 桌面端移植：request-router + unverified-guard（2026-12-04，已验证）
+
+本地 0.1.5 的两个 pre-step 插件已改成 0.2.2 profile 插件，不替换官方包。
+
+### 包结构
+
+`integrations/dsh/local-plugins/request-router/`
+
+- `package.json`：`@local/request-router`，`dsh.bundle.patch` 指向 `cordis.patch.yml`。
+- `cordis.patch.yml`：`insert` 一行 `id: request-router`。
+- `index.mjs`：从 `local-web/request-router.mjs` 移植。分类规则、`searchQuery`、预算/停止搜索
+  逻辑不变；只改了两处兼容：
+  - 不再 import `@deepseek-ai/dsh-llm`（profile 插件不保证解析运行时包），notice 消息用
+    `node:crypto.randomUUID()` 自己构造。
+  - session format v4 明确拒绝 `source.kind === 'plugin'`；改用本插件自己的 source kind
+    `'request-router'`（v4 只拒绝 `plugin`，未知 kind 允许）。
+- `facts.mjs` / `arith.mjs` / `calc.mjs`：从 `local-web/` 原样复制，保持包自包含。
+
+`integrations/dsh/local-plugins/unverified-guard/`
+
+- `package.json` + `cordis.patch.yml` 同上，`id: unverified-guard`。
+- `index.mjs`：只在「router 的 freshness notice 为 unverified + 本轮无 web 证据 + 最终答案含
+  具体价格/汇率/日期/版本」时，`agent.inject()` 一条纠正消息；每轮最多一次。
+- 兼容改动：`source.kind = 'unverified-guard'`；扫描 router notice 时改看
+  `message.source.kind === 'request-router'`（原来看 `source.plugin`）。0.2.2 的
+  `agent/turn-stopping` payload 仍带 `agent`（dispatcher 自动注入），`agent.inject()` 可用。
+
+### 安装
+
+```powershell
+$env:DSH_HOME='E:\ai\dsh-desktop-test'
+& "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd" plugin --profile desktop add "file:E:/ai/ninfer/integrations/dsh/local-plugins/request-router"
+& "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd" plugin --profile desktop add "file:E:/ai/ninfer/integrations/dsh/local-plugins/unverified-guard"
+```
+
+带 `dsh.bundle.patch` 的包会被自动加进 `dsh.profile.bundles`。改包内文件后同样要同步安装副本
+并重启；`DSH_ROUTER_LOG` 可指向一个文件，记录分类与预取决策。
+
+### 实测（desktop profile，NInfer IQ3_S 27B / Medium）
+
+| 输入 | 结果 | 用时/步数 |
+|---|---|---|
+| `算一下 12345 * 6789 等于多少` | 直接答 `83,810,205`，未调用工具 | 20 s / 1 步 |
+| `今天美元兑人民币汇率多少` | 新浪财经在岸价 6.66，带时间与来源 | 7 s / 1 步 |
+| `你好` | 一句短回复 | 1 s（另一次 16 s，模型波动） / 1 步 |
+| `最近有什么 AI 新闻` | 预取 4 条来源并逐条引用 | 7 s / 1 步 |
+
+`router.log` 对应记录：`computed=12345 * 6789 = 83,810,205`、`fact=fx`、
+`injected="freshness: 4 sources pre-fetched"`；普通 `你好` 一轮后 guard 记录
+`verification-scan ... claim=false`，没有误触发。测试会话已用「删除会话」按钮清理。
+
+### 暂不移植
+
+- `edit-guard`、`tool-call-recovery`：0.2.2 已有 `dsh-fs-observation-policy` 与 agent-loop
+  的未完成调用处理，先不重复。
+- `tool-result-pruner` 的 occurrence-time/dedupe：本地是整文件 patch，依赖 session surface
+  内部结构；要移植需重写成 `tools/post-execute`/`session/event` 插件，先不动。
+- `read-document`：依赖 `@deepseek-ai/dsh-tools` + `fflate`，且上游 Office kit 是否够用尚未
+  实测；有明确 Office 文本需求再上。
+- `unverified-guard` 的失败分支目前只做了纯函数单测和正常轮 smoke，尚未人为制造“预取失败”
+  的端到端场景。
