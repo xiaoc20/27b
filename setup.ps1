@@ -1,4 +1,9 @@
-param([Parameter(Mandatory=$true)][string]$ModelPath, [switch]$SkipDsh, [switch]$Offline)
+param(
+    [Parameter(Mandatory=$true)][string]$ModelPath,
+    [ValidateSet('', '12gb', '12gb-exl3', '16gb-exl3', '16gb-exl3-max')][string]$Preset = '',
+    [switch]$SkipDsh,
+    [switch]$Offline
+)
 . (Join-Path $PSScriptRoot 'scripts/common.ps1')
 Initialize-LocalEnvironment
 if ($Offline) {
@@ -7,7 +12,7 @@ if ($Offline) {
 $model = Resolve-ProjectPath $ModelPath
 if (-not (Test-Path -LiteralPath $model -PathType Leaf)) { throw ('Model not found: ' + $model) }
 if ([IO.Path]::GetExtension($model) -ne '.ninfer') { throw 'The server needs a converted v3 .ninfer artifact. See docs/MODELS.md.' }
-$manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'config/downloads.json') -Raw | ConvertFrom-Json
+$manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'config/downloads.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $engineDir = Join-Path $script:RuntimeRoot 'engine'
 New-Item -ItemType Directory -Path $engineDir -Force | Out-Null
 foreach ($spec in $manifest.archives) {
@@ -24,8 +29,24 @@ foreach ($spec in $manifest.archives) {
     }
 }
 $configFile = Join-Path $PSScriptRoot 'config/local.json'
-if (Test-Path -LiteralPath $configFile) { $config = Read-LocalConfig } else {
-    $config = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'config/example.json') -Raw | ConvertFrom-Json
+if ($Preset) {
+    $presetPath = if ($Preset -eq '12gb') { Join-Path $PSScriptRoot 'config/example.json' } else { Join-Path $PSScriptRoot ('config/preset-' + $Preset + '.json') }
+    $presetConfig = Get-Content -LiteralPath $presetPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (Test-Path -LiteralPath $configFile) {
+        $config = Read-LocalConfig
+        foreach ($prop in $presetConfig.PSObject.Properties) {
+            if ($prop.Name -ne 'ModelPath') {
+                $config | Add-Member -MemberType NoteProperty -Name $prop.Name -Value $prop.Value -Force
+            }
+        }
+    } else {
+        $config = $presetConfig
+    }
+    Write-Host ('Applied config preset: ' + $Preset)
+} elseif (Test-Path -LiteralPath $configFile) {
+    $config = Read-LocalConfig
+} else {
+    $config = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'config/example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 }
 $config.ModelPath = $model
 Write-LocalJson $configFile $config
