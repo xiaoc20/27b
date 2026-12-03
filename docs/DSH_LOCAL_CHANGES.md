@@ -393,6 +393,81 @@ $env:DSH_HOME='E:\ai\dsh-desktop-test'
 注意：模型可能自作主张给命令加 `| Out-Null`，这样结果本来是 `(no output)`，测不到裁剪；
 测试提示必须明确“不要 Out-Null/重定向，并保留输出”。
 
+## 桌面端会话接力 session-rollover（2026-12-04，原型已验证）
+
+目标不是原地压缩，而是：**到阈值 → 模型写 handoff → 新会话继续 → 旧会话归档**。客户端只感知
+token 压力和做机械动作，摘要由模型自己写。
+
+`integrations/dsh/local-plugins/session-rollover/`
+
+- `index.mjs`：host 半。
+  - 在 `agent/pre-step` 用 `ctx.tokenMeter.measure()` 读总 prompt tokens；软阈值 / 硬阈值
+    通过环境变量 `DSH_ROLLOVER_SOFT_TOKENS` / `DSH_ROLLOVER_HARD_TOKENS` 配置。
+  - 软阈值：注入 notice，让模型在安全点写六段交接并调用 `rollover` 工具。
+  - 硬阈值：更强指令，且跨入硬阈值时同回合也会再提示；之后每 3 步再催一次。
+  - `rollover` 工具参数：`goal/facts/decisions/pending/constraints/next/recent`。工具只做机械
+    动作：新建同 workspace / 同 agentPreset 会话、写入模型给的 handoff、改标题
+    `续·<原标题>`、写 `$DSH_HOME/rollovers/<old>__<new>.md`，并在回合结束后归档旧会话。
+  - 归档在 `agent/turn-stopping` 后延迟重试，避开“回合仍活跃”的拒绝；实测 `attempt:0`
+    成功。
+- `client.js`：轮询 `ctx.sessions.list`，发现标题以 `续·` 开头的新会话就
+  `uiWorkspace.openSession()`；不做任何摘要。
+- `package.json` 同时声明 host bundle 和 `dsh.client`，和 delete-session 一样手工写 classic
+  bundle。
+
+### 实测（便利店项目）
+
+用 `C:\Users\xiaocheng20\Documents\deepseek-harness\default-workspace\convenience-store`
+做测试项目，临时把阈值设为软 18K / 硬 22K：
+
+- 模型完成 `index.html/style.css/app.js/test.mjs` 后，在 **26,864 tokens** 调用 rollover；
+  handoff 六段完整，包含文件、测试结果、决定、约束和接续关键词。
+- 新会话 `session-36bf...` 自动打开；旧会话在回合结束后归档成功
+  （`rollover.log: old-archived attempt:0`）。
+- 在新会话输入“按交接继续，完成最后的用户总结”，24 秒给出正确总结，没有重做项目。
+- 模型还自己发现 handoff 里“12 项测试”与 `test.mjs` 实际 11 项不一致，并修正了记忆文件；
+  说明交接内容是可审的，不是黑盒摘要。
+
+生产阈值建议用实测曲线决定，不用 0.5：
+
+| 实际 prompt tokens | 冷预填充 | 预填充速度 |
+|---:|---:|---:|
+| 17,833 | 23.8 s | 748 tok/s |
+| 35,608 | 65.1 s | 547 tok/s |
+| 53,383 | 130.7 s | 409 tok/s |
+| 70,048 | 204.6 s | 342 tok/s |
+
+70K 的暗号检索仍正确，先崩的是延迟。推荐软 48K / 硬 64K 总 prompt tokens（含约 11.5K
+系统提示和工具定义），更保守可 40K / 56K。compaction 只留作单回合溢出兜底。
+
+## 桌面端按需记忆检索 memory MCP（2026-12-04，已验证）
+
+问题：`_memory/` 分片不是每次都要读；全量加载会撑上下文，grep/glob 又会读一堆无关文件。
+
+`local-web/memory-index.mjs` + `docs-server.mjs` 新增工具：
+
+- `memory_handoff(root?)`：只读当前 `HANDOFF.md`，用于“继续/读档”。
+- `memory_list(root?, includeArchive?)`：只列标题、阶段、标签、大小、更新时间，不读正文。
+- `memory_search(query, root?, max?, includeArchive?)`：BM25 检索记忆分片，返回 path、
+  heading、line、excerpt、stage、tags。
+- `memory_read(path, start?, lines?)`：只读命中的那一段，带行号。
+- `memory_status`：索引统计。
+- 只索引 `_memory/` 分片和 `AGENTS/HANDOFF/MEMORY.md`；`_memory/archive/` 默认跳过；
+  支持 frontmatter 的 `title/tags/stage`。
+- 根目录来自 `NINFER_MEMORY_ROOTS`（分号分隔），desktop profile 配了
+  `E:/ai/dsh-desktop-test/memory`、默认工作区、`E:/ai/projects`；MCP server 需重启。
+
+`$DSH_HOME/AGENTS.md` 增加按需读取规则：不要一次读所有 `_memory`；先 `memory_handoff`，
+不知道分片就 `memory_list`，查具体规则用 `memory_search`，只对命中 path 调 `memory_read`；
+archive 默认不读。
+
+实测（新会话，便利店项目）：
+
+- 模型只调用 `memory_search("金额 预算 库存 约束")` → 命中 `03-铁律与踩坑.md` →
+  `memory_read` 该文件，3 步、33 秒，正确回答“金额只能用整数分、库存不足拒绝结账”，
+  并引用 path；没有读其它分片，没有 grep/glob。
+- 修复了 `memory-index.mjs` 的 Windows 路径分隔符比较（`\` vs `/`）导致 root 过滤为空的问题。
+
 ### 暂不移植
 
 - `edit-guard`、`tool-call-recovery`：0.2.2 已有 `dsh-fs-observation-policy` 与 agent-loop
