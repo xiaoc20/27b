@@ -117,3 +117,40 @@
   前端 index.html 和 client.js 建议在改动前另存。
 - `runtime/dsh-home` 与 `scripts/configure-dsh.mjs` 改动前备份。
 - 桌面端始终使用独立 `DSH_HOME`，不覆盖现有 web profile。
+
+## 0.2.2 上游能力与替代（2026-12-03 补充）
+
+官方桌面端内置 dsh 0.2.2-rc.5，以下能力已经存在，移植前先判断是否重复：
+
+- `dsh-fs-observation-policy`：read-before-edit、文件变更后拒绝写入 —— 本地 `edit-guard` 的替代。
+- `dsh-tool-fs` / `dsh-tool-str-replace-editor`：读/写/编辑、图片读取、原子替换 —— 本地编辑工具的基础。
+- `dsh-office-kit` / `dsh-tool-office` / `dsh-skill-office`：Office 渲染、转换、重算；偏“看页面/转格式”，不等于文本抽取。
+- `dsh-web` + `dsh-tool-web`：`web_search`/`web_fetch`，支持 `ctx.web.registerSearchProvider()` 注册自定义 provider。
+- `dsh-compaction-basic`：自动压缩、`/compact`、overflow 重试；`dsh-compaction-tool-result-pruner` 在压缩触发时裁剪工具结果。
+- `dsh-repeat-tool-reminder`：3/5/8 次重复提醒，默认启用。
+- `dsh-agent-loop`：工具结果 `tools/post-execute`、`tools/result`、未完成调用的 `TOOL_OUTCOME_UNKNOWN`/`TOOL_NOT_STARTED` 处理。
+- `dsh-session*`：会话归档；未发现永久删除 API。
+- `dsh-computer-use`：桌面/浏览器操作 provider。
+
+### 修正后的保留/替代矩阵
+
+| 本地项 | 0.2.2 替代 | 建议 |
+|---|---|---|
+| compaction-basic 整文件补丁 | 上游自动压缩/溢出重试；dump/系统头保护可另做插件 | **不整文件移植**，先测上游 |
+| tool-result-pruner 整文件补丁 | 上游只在压缩触发时裁剪；occurrence-time/dedupe 可用 `tools/post-execute` 插件实现 | **改为插件原型**，不 patch |
+| client UI delete-session | 上游只有归档；无永久删除 API | 桌面端**不做**客户端补丁；需要永久删除再写 host 插件 |
+| frontend index.html CSS | 桌面端有自己的布局 | **丢弃** |
+| 禁用 repeat-tool-reminder | 上游默认 3/5/8 次提醒 | **不要移植禁用**，保留上游 |
+| edit-guard | `dsh-fs-observation-policy` | **优先用上游**，本地不移植 |
+| tool-call-recovery | `dsh-agent-loop` 的未完成调用处理 | 先测上游；不重复 |
+| tool-grounded-execution | 上游工具/权限管线 + 提示词 | 先测；可能不需要 |
+| initial-context-order | 上游 agent-loop 的 prompt/series 机制 | **丢弃** |
+| request-router | 无直接上游等价；可做 `agent/pre-step` 插件 | **先在 0.2.2 上测量收益**，再决定 |
+| unverified-guard | 无直接上游等价；可做插件 | 先测量是否真的减少编造 |
+| docs RAG（MCP） | 上游 skill/session search 不覆盖本地 BM25 文档库 | **保留移植**（低风险） |
+| read-document | Office kit 偏渲染/转换，不提供 cheap 文本抽取 | 有 Office 文本需求就保留；否则丢弃 |
+| mcp-browser | `dsh-computer-use` / `dsh-tool-web` | 先评估用途；无特殊需求就丢 |
+| mcp-exa | 上游 web provider 之外的外部搜索 | 使用就保留 |
+| cache_guard | 上游 compaction/prefix-cache 感知 | 先 A/B；可能丢弃 |
+
+**结论**：优先移植 docs RAG（MCP）、read-document（按需）、request-router/unverified-guard（先测量）；把 pruner 的 occurrence-time 逻辑改成 0.2.2 的 `tools/post-execute` 插件；其余整文件补丁、UI 补丁、重复的上游能力不移植。
