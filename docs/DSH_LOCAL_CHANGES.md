@@ -203,6 +203,22 @@
 
 结论：docs RAG 对本地 Markdown/HTML 文档有价值，保留；`mcp-resources` 禁用；AGENTS.md 规则必须在新会话生效。下一步只在实测到缺口时再考虑 router/unverified-guard，不盲目移植。
 
+### 追加：Office 文本抽取做进 docs MCP（2026-12-04）
+
+实测发现模型读 `.pptx` 会自己写 python-pptx 脚本：能读，但用了 5 步、65 秒、69K token，还在
+默认工作区留下脚本。现改为 docs MCP 的 `docs_office_read` 工具：
+
+- `local-web/docs-office.mjs`：用 `fflate` 解 zip，抽 `docx` / `xlsx` / `pptx` 文本；
+  文本文件按 token 预算分页；PPT 支持 `slides="1-5"`。
+- `docs-server.mjs` 增加工具 `docs_office_read`（`file`、`slides`、`page`、`max_tokens`），
+  直接返回可读文本，不再让模型写抽取脚本。
+- `local-web/package.json` 增加 `fflate@0.8.2`；MCP server 需要重启（重启桌面端）。
+- `$DSH_HOME/AGENTS.md` 增加规则：Office/文本文件走 `docs_office_read`，不要写 Python/Node
+  抽取脚本；PDF 暂不支持，先转文本。
+
+实测：同一份 24 页 PPTX，`docs_office_read` 读第 1 页 79 token；模型第一次把路径多打一个
+字母，浪费了两次 glob，纠正后 1 步拿到原文。路径拼写仍由模型负责，工具不猜文件名。
+
 ## 桌面端删除会话插件（2026-12-04，已验证）
 
 上游 0.2.2 只有归档，没有永久删除；本插件提供 **斜杠命令** `/delete-session` 和

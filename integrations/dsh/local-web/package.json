@@ -6,6 +6,7 @@
   "description": "Local search, bounded page reading, and lazy Edge browser tools for dsh.",
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.1",
+    "fflate": "^0.8.2",
     "linkedom": "0.18.13",
     "playwright-core": "1.64.0",
     "undici": "8.11.0"

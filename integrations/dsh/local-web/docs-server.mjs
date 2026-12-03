@@ -2,6 +2,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { searchDocs, readDoc, indexStats } from './docs-index.mjs';
+import { readOffice } from './docs-office.mjs';
 
 // Exposes the local documentation index as MCP tools. The index is built on the
 // first call (a few hundred markdown files take well under a second) and is
@@ -32,6 +33,16 @@ export const docsTools = [
     }, ['path']),
   },
   {
+    name: 'docs_office_read',
+    description: 'Read a local .docx, .xlsx, .pptx, or text file directly, with a token budget. Use this instead of writing a Python/Node extraction script: it returns the document text in one step. For a large .pptx, pass slides="1-5" to read only part. PDF is not supported; convert it to text first.',
+    inputSchema: object({
+      file: string('Absolute file path, e.g. C:\\Users\\me\\Desktop\\report.pptx.'),
+      slides: string('Optional .pptx slide selection: "3", "1-5", or "1,4,9-12".'),
+      page: { type: 'integer', minimum: 1, description: 'For a long text file, the 1-based page to read. Default 1.' },
+      max_tokens: { type: 'integer', minimum: 1000, maximum: 120000, description: 'Token budget, default 40000.' },
+    }, ['file']),
+  },
+  {
     name: 'docs_status',
     description: 'Report how many files and sections the local documentation index covers, which roots are indexed, and when it was built. Use it when a search returns nothing to check whether the folder is indexed at all.',
     inputSchema: object(),
@@ -49,10 +60,13 @@ server.setRequestHandler(CallToolRequestSchema, request => {
       switch (request.params.name) {
         case 'docs_search': value = searchDocs(String(args.query), { max: args.max, root: args.root }); break;
         case 'docs_read': value = readDoc(String(args.path), { start: args.start ?? args.offset, lines: args.lines }); break;
+        case 'docs_office_read': value = readOffice({
+          file: String(args.file), page: args.page, max_tokens: args.max_tokens, slides: args.slides,
+        }); break;
         case 'docs_status': value = indexStats(); break;
         default: throw new Error('Unknown docs tool.');
       }
-      return { content: [{ type: 'text', text: JSON.stringify(value) }] };
+      return { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }] };
     } catch (error) {
       return { isError: true, content: [{ type: 'text', text: String(error?.message ?? error) }] };
     }
