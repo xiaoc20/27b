@@ -85,16 +85,35 @@ test('deletes by id prefix and never touches the current session', async () => {
   assert.equal(fs.existsSync(dir), true);
 });
 
-test('archives a live session and queues its files for next start', async () => {
+test('deletes a live session immediately and drops it from the list', async () => {
   const home = tempHome();
   const dir = addSession(home, B);
   const ctx = ctxFor({ ids: [CURRENT, B], titles: { [B]: '打开中的会话' }, live: new Set([B]) });
   const result = await invoke(ctx, '打开中');
   assert.equal(result.kind, 'success');
-  assert.match(result.text, /下次启动/);
-  assert.deepEqual(ctx.calls.archived, [B]);
-  assert.equal(fs.existsSync(dir), true);
-  assert.deepEqual(readPending(), [B]);
+  assert.match(result.text, /已永久删除/);
+  assert.equal(fs.existsSync(dir), false);
+  assert.deepEqual(ctx.calls.removed, [['api-session/removed', B]]);
+  assert.deepEqual(readPending(), []);
+});
+
+test('falls back to a tombstone when an open log cannot be unlinked', async () => {
+  const home = tempHome();
+  const dir = addSession(home, B);
+  const original = fs.rmSync;
+  fs.rmSync = () => { throw new Error('EBUSY: resource busy or locked'); };
+  try {
+    const ctx = ctxFor({ ids: [CURRENT, B], titles: { [B]: '打开中的会话' }, live: new Set([B]) });
+    const result = await invoke(ctx, '打开中');
+    assert.equal(result.kind, 'success');
+    assert.match(result.text, /下次启动/);
+    assert.deepEqual(ctx.calls.archived, [B]);
+    assert.deepEqual(ctx.calls.removed, [['api-session/removed', B]]);
+    assert.equal(fs.existsSync(dir), true);
+    assert.deepEqual(readPending(), [B]);
+  } finally {
+    fs.rmSync = original;
+  }
 });
 
 test('lists recent sessions when no argument is given', async () => {

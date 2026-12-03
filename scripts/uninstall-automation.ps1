@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'automation-common.ps1')
 
 Limit-AutomationLog 5242880
-foreach ($name in @('NInfer Presence', 'NInfer Night Sleep', 'NInfer Morning Start')) {
+foreach ($name in @('NInfer Presence', 'NInfer Night Sleep', 'NInfer Morning Start', 'NInfer Morning Wake')) {
     $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
     if ($task) {
         try { Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue } catch {}

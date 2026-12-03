@@ -44,8 +44,8 @@ if ($DryRun) {
     exit 0
 }
 
-if (-not $Force -and ($other -or $idle -lt $cfg.MorningIdleSeconds)) {
-    Write-AutomationLog 'local user is active; skipping the morning start (the presence watcher will start AI after it becomes idle)'
+if (-not $Force -and $other) {
+    Write-AutomationLog 'another console session is active; skipping the morning start'
     exit 0
 }
 

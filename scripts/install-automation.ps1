@@ -1,6 +1,4 @@
-param(
-    [switch]$StartPresence
-)
+param()
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'automation-common.ps1')
@@ -36,37 +34,18 @@ $nightSettings = New-ScheduledTaskSettingsSet `
     -RestartInterval (New-TimeSpan -Minutes 10)
 Register-NInferTask -Name 'NInfer Night Sleep' -Script $nightScript -Trigger $nightTrigger -Settings $nightSettings
 
-$morningScript = Join-Path $PSScriptRoot 'morning.ps1'
-$morningTrigger = New-ScheduledTaskTrigger -Daily -At '08:00'
-$morningSettings = New-ScheduledTaskSettingsSet `
+$wakeScript = Join-Path $PSScriptRoot 'wake.ps1'
+$wakeTrigger = New-ScheduledTaskTrigger -Daily -At '08:00'
+$wakeSettings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -StartWhenAvailable `
     -WakeToRun `
     -MultipleInstances IgnoreNew `
-    -ExecutionTimeLimit (New-TimeSpan -Hours 1) `
-    -RestartCount 3 `
-    -RestartInterval (New-TimeSpan -Minutes 5)
-Register-NInferTask -Name 'NInfer Morning Start' -Script $morningScript -Trigger $morningTrigger -Settings $morningSettings
+    -ExecutionTimeLimit (New-TimeSpan -Hours 2)
+Register-NInferTask -Name 'NInfer Morning Wake' -Script $wakeScript -Trigger $wakeTrigger -Settings $wakeSettings
 
-$presenceScript = Join-Path $PSScriptRoot 'presence.ps1'
-$presenceTrigger = New-ScheduledTaskTrigger -AtLogOn -User $user
-$presenceSettings = New-ScheduledTaskSettingsSet `
-    -AllowStartIfOnBatteries `
-    -DontStopIfGoingOnBatteries `
-    -MultipleInstances IgnoreNew `
-    -ExecutionTimeLimit ([TimeSpan]::Zero) `
-    -RestartCount 999 `
-    -RestartInterval (New-TimeSpan -Minutes 1)
-Register-NInferTask -Name 'NInfer Presence' -Script $presenceScript -Trigger $presenceTrigger -Settings $presenceSettings
-
-$morningTask = Get-ScheduledTask -TaskName 'NInfer Morning Start'
-Write-AutomationLog ('morning WakeToRun=' + $morningTask.Settings.WakeToRun)
 Write-AutomationLog ('tasks registered for ' + $user + '; keep the laptop on AC power for the 08:00 wake')
-
-if ($StartPresence) {
-    Start-ScheduledTask -TaskName 'NInfer Presence'
-    Write-AutomationLog 'presence watcher started now'
-}
+Write-AutomationLog 'mode: 04:00 sleep + 08:00 wake only; no presence watcher and no automatic AI start'
 
 Write-AutomationLog 'automation install complete'

@@ -6,8 +6,9 @@
 // This plugin removes that directory:
 //   - a cold (not live) session is deleted immediately and removed from the
 //     sidebar via the host's api-session/removed relay;
-//   - a live session cannot be unlinked on Windows, so it is archived (hidden
-//     now) and tombstoned; the next dsh start purges its files;
+//   - a live session is removed from the sidebar immediately; its files are
+//     unlinked at once when Windows allows it, otherwise tombstoned and purged
+//     on the next dsh start;
 //   - the session running this command is never deletable.
 // No model request, no network.  Only session ids returned by the host query
 // service are ever used as paths.
@@ -22,6 +23,8 @@ const PENDING_FILE = 'delete-session-pending.json';
 const SAFE_ID = /^session-[A-Za-z0-9-]{8,}$/;
 const LIST_LIMIT = 15;
 const PURGE_DELAY_MS = 5000;
+export const DELETE_ROUTE = '/local/delete-session';
+const MAX_BODY_BYTES = 8 * 1024;
 
 function sessionsRoot() {
   return path.join(resolveDshHome(), 'sessions');
@@ -117,6 +120,52 @@ function renderRows(rows, current, liveIds) {
 }
 
 /**
+ * Remove one session: delete its directory, fall back to archive + tombstone
+ * when Windows keeps the log open, and always drop it from the sidebar.
+ * Shared by the /delete-session command and the sidebar delete button route.
+ * @param ctx - host context with optional workspaceRegistry service and emitter.
+ * @param id - exact session id (already validated against SAFE_ID).
+ * @returns deletion outcome; ok=false means no storage directory was found.
+ */
+export async function removeSession(ctx, id) {
+  if (!SAFE_ID.test(id)) return { ok: false };
+  const dir = findSessionDir(id);
+  if (dir === null) return { ok: false };
+
+  // Remove the files first.  A live session may hold its log open on Windows,
+  // in which case the unlink fails and we fall back to archive + tombstone.
+  let deleted = false;
+  let unlinkError = null;
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+    deleted = true;
+  } catch (error) {
+    unlinkError = error;
+  }
+
+  // The sidebar is driven by the host's session list.  Archive hides a live
+  // session; the removed relay is what actually drops it from the open list.
+  // Both are best-effort: a missing service must not leave the row visible.
+  let archiveError = null;
+  if (!deleted) {
+    try {
+      await ctx.get?.('workspaceRegistry')?.archiveSession?.(id);
+    } catch (error) {
+      archiveError = error;
+    }
+  }
+  try { ctx.emit?.('api-session/removed', id); } catch { /* list refresh is best-effort */ }
+
+  const pending = readPending();
+  if (deleted) {
+    if (pending.includes(id)) writePending(pending.filter(pendingId => pendingId !== id));
+    return { ok: true, deleted: true };
+  }
+  if (!pending.includes(id)) writePending([...pending, id]);
+  return { ok: true, deleted: false, unlinkError, archiveError };
+}
+
+/**
  * Build the command handler.  Exported so tests can drive it without Cordis.
  * @param ctx - host context with optional sessionQuery / sessions / agents /
  *   workspaceRegistry services and an event emitter.
@@ -190,33 +239,83 @@ export function createHandler(ctx) {
       return { kind: 'error', text: `不能删除正在运行的当前会话 ${label}。先新建会话，再删除它。` };
     }
 
-    if (isLive(ctx, target.id)) {
-      try {
-        await ctx.get?.('workspaceRegistry')?.archiveSession?.(target.id);
-      } catch (error) {
-        return { kind: 'error', text: `归档失败：${error?.message ?? error}` };
-      }
-      const pending = readPending();
-      if (!pending.includes(target.id)) writePending([...pending, target.id]);
-      return {
-        kind: 'success',
-        text: `已从列表移除「${target.title || target.id}」。该会话正在打开中，文件将在下次启动 dsh 时自动删除。`,
-      };
-    }
-
-    const dir = findSessionDir(target.id);
-    if (dir === null) {
+    const outcome = await removeSession(ctx, target.id);
+    if (!outcome.ok) {
       return { kind: 'error', text: `找不到会话 ${target.id} 的存储目录（可能已被删除）。` };
     }
-    try {
-      fs.rmSync(dir, { recursive: true, force: true });
-    } catch (error) {
-      return { kind: 'error', text: `删除失败：${error?.message ?? error}` };
+    if (outcome.deleted) {
+      return { kind: 'success', text: `已永久删除会话 ${label}（${target.id}）。` };
     }
-    try { ctx.emit?.('api-session/removed', target.id); } catch { /* list refresh is best-effort */ }
-    const pending = readPending();
-    if (pending.includes(target.id)) writePending(pending.filter(id => id !== target.id));
-    return { kind: 'success', text: `已永久删除会话 ${label}（${target.id}）。` };
+    const reason = outcome.unlinkError?.message ? `（${outcome.unlinkError.message}）` : '';
+    const archiveNote = outcome.archiveError ? `；归档接口报错：${outcome.archiveError.message}` : '';
+    return {
+      kind: 'success',
+      text: `已从会话列表移除 ${label}（${target.id}）${reason}${archiveNote}。文件将在下次启动 dsh 时自动删除。`,
+    };
+  };
+}
+
+function sendJson(res, status, payload) {
+  res.statusCode = status;
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.setHeader('cache-control', 'no-store');
+  res.end(JSON.stringify(payload));
+}
+
+/**
+ * Build the host route behind the sidebar's 删除会话 menu item.  The browser
+ * posts { id, currentId }; the route validates the id, refuses the session the
+ * caller is looking at, and reuses the same removal path as the command.
+ * Security matches the other host routes: connection.requestRejection is the
+ * Host/Origin fence plus login-token cookie check.
+ * @param ctx - host context (optional connection service).
+ * @returns an HTTP handler for webServer.register({ kind: 'exact' }).
+ */
+export function createDeleteRoute(ctx) {
+  return async (req, res) => {
+    const rejection = ctx.get?.('connection')?.requestRejection?.(req);
+    if (rejection !== undefined) {
+      res.statusCode = rejection;
+      res.end(rejection === 401 ? 'unauthorized' : 'forbidden');
+      return;
+    }
+    if (req.method !== 'POST') {
+      res.statusCode = 405;
+      res.setHeader('allow', 'POST');
+      res.end();
+      return;
+    }
+    let body = '';
+    try {
+      for await (const chunk of req) {
+        body += chunk;
+        if (body.length > MAX_BODY_BYTES) {
+          sendJson(res, 413, { ok: false, error: '请求体过大' });
+          return;
+        }
+      }
+    } catch {
+      sendJson(res, 400, { ok: false, error: '读取请求失败' });
+      return;
+    }
+    let payload = null;
+    try { payload = JSON.parse(body); } catch { payload = null; }
+    const id = String(payload?.id ?? '');
+    const currentId = String(payload?.currentId ?? '');
+    if (!SAFE_ID.test(id)) {
+      sendJson(res, 400, { ok: false, error: '会话 id 无效' });
+      return;
+    }
+    if (id === currentId) {
+      sendJson(res, 409, { ok: false, error: '不能删除当前打开的会话' });
+      return;
+    }
+    const outcome = await removeSession(ctx, id);
+    if (!outcome.ok) {
+      sendJson(res, 404, { ok: false, error: '找不到会话存储目录（可能已被删除）' });
+      return;
+    }
+    sendJson(res, 200, { ok: true, deleted: outcome.deleted });
   };
 }
 
@@ -249,6 +348,15 @@ export async function purgePending(ctx) {
 
 /** @param ctx - host context carrying the command registry. */
 export function apply(ctx) {
+  // The web server belongs to the web composition and resolves after this
+  // plugin's apply, so wait for the service instead of reading it once.
+  ctx.inject?.(['webServer'], webCtx => {
+    webCtx.effect(() => webCtx.webServer.register({
+      kind: 'exact',
+      path: DELETE_ROUTE,
+      handler: createDeleteRoute(webCtx),
+    }), `delete-session: POST ${DELETE_ROUTE}`);
+  });
   ctx.effect(() => {
     const timer = setTimeout(() => {
       purgePending(ctx).catch(() => { /* keep tombstones for the next start */ });

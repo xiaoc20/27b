@@ -1,6 +1,6 @@
 {
-  "PresenceEnabled": true,
-  "AutoStartOnIdle": true,
+  "PresenceEnabled": false,
+  "AutoStartOnIdle": false,
   "StopAfterLocalInputSeconds": 60,
   "StartAfterIdleSeconds": 600,
   "ActiveHoursStart": "08:00",

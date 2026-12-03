@@ -43,6 +43,32 @@ for (const [pkg, expectedVersion] of Object.entries(SUPPORTED_PATCH_VERSIONS)) {
   }
 }
 
+// The sidebar session menu (rename/fork/archive) is hardcoded in the workspace
+// client bundle, so the permanent-delete item is a whole-file patch like the
+// host patches above.  Version-checked; skipped silently if dsh moved on.
+const CLIENT_PATCHES = [
+  { pkg: 'dsh-client-ui-workspace', version: '0.1.5-rc.3', file: 'lib/client.js', patch: 'dsh-client-ui-workspace-client.js' },
+];
+for (const { pkg, version, file, patch } of CLIENT_PATCHES) {
+  const folder = path.join(dsh, 'node_modules/@deepseek-ai', pkg);
+  const metadataFile = path.join(folder, 'package.json');
+  if (!fs.existsSync(metadataFile)) continue;
+  const metadata = JSON.parse(fs.readFileSync(metadataFile, 'utf8'));
+  if (metadata.version !== version) {
+    console.warn(`Skipping client patch for ${pkg} ${metadata.version}; supported: ${version}`);
+    continue;
+  }
+  const target = path.join(folder, file);
+  const patchSource = path.join(dsh, 'patches', patch);
+  if (!fs.existsSync(patchSource) || !fs.existsSync(target)) continue;
+  const patched = fs.readFileSync(patchSource, 'utf8');
+  if (fs.readFileSync(target, 'utf8') !== patched) {
+    const backup = target + '.ninfer-original';
+    if (!fs.existsSync(backup)) fs.copyFileSync(target, backup);
+    fs.writeFileSync(target, patched);
+  }
+}
+
 // Ensure frontend index.html has layout scope fix & autofocus enhancements
 const frontendIndexTarget = path.join(dsh, 'node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html');
 const frontendIndexPatch = path.join(dsh, 'patches/dsh-web-frontend-index.html');
@@ -122,7 +148,8 @@ const entries = [
   { id: 'web-search-deepseek', disabled: true },
   { id: 'web-fetch-http', disabled: true },
   { id: 'ui-trajectory', disabled: true },
-  { id: 'ui-model-selection', disabled: true },
+  // ui-model-selection stays enabled: it owns both the model picker and the
+  // reasoning-effort picker in the chat header.
   // Repeated synthetic user reminders can replay task intent and restart work.
   { id: 'repeat-tool-reminder', disabled: true },
   { insert: [

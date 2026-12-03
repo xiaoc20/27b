@@ -108,14 +108,20 @@
         display: none !important;
       }
 
-      /* 隐藏顶部模型切换与轨迹标签 */
-      [class*="modelSelect"],
-      [class*="ModelSelect"],
-      [class*="_7KE1Ra_root"],
+      /* 隐藏轨迹标签（模型/思考强度选择器必须保留，见 ui-model-selection） */
       [data-tab="trajectory"],
       [class*="trajectory"],
       [data-view="trajectory"] {
         display: none !important;
+      }
+
+      /* 思考强度常显：模型名过长时只压缩模型名，不挤掉推理等级（Xhigh/Medium/Low） */
+      [class*="_7KE1Ra_triggerEffort"] {
+        flex-shrink: 0 !important;
+        max-width: 45% !important;
+      }
+      [class*="_7KE1Ra_triggerLabel"] {
+        flex: 1 1 auto !important;
       }
 
       /* 修复 DSH 内置设置面板中选项描述文字被纵向挤压折叠的官方排版 Bug（严格限定在 panel 弹窗内，杜绝污染输入框与工具栏） */
