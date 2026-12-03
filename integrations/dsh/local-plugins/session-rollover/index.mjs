@@ -87,18 +87,35 @@ async function createRollover(ctx, agent, args) {
   }
   const newId = created.sessionId;
   const text = formatHandoff(args);
-  const target = ctx.get('sessions')?.get?.(newId);
-  if (!target) {
-    return { ok: false, message: `续会话 ${newId} 已创建，但会话对象不可用；旧会话未归档。` };
-  }
-  try {
-    target.append('user/message', notice(text, 'rollover handoff'), { surfaceOp: 'append' });
-  } catch (error) {
-    return { ok: false, message: `写入交接失败：${error?.message ?? error}；旧会话未归档。` };
-  }
   const title = `续·${await oldTitle(ctx, old.id)}`;
   try { await controller.rename({ sessionId: newId, title }); } catch (error) {
     log({ event: 'rename-failed', newId, error: String(error?.message ?? error) });
+  }
+  // Do not append a bare user/message to a fresh session: a session needs its
+  // protected system head before any surface message, and a hand-appended
+  // message makes the log invalid on the next load. Write the handoff to the
+  // project memory and to a dump instead; the new session reads it on demand.
+  const projectRoot = workspace?.path ?? header.cwd;
+  if (projectRoot) {
+    try {
+      const memory = path.join(projectRoot, '_memory');
+      fs.mkdirSync(memory, { recursive: true });
+      fs.writeFileSync(path.join(memory, 'HANDOFF.md'), text, 'utf8');
+      try {
+        const projectAgents = path.join(projectRoot, 'AGENTS.md');
+        if (!fs.existsSync(projectAgents)) {
+          fs.writeFileSync(projectAgents, [
+            '# 项目导航',
+            '',
+            '开始或继续本项目时，先读 `_memory/HANDOFF.md`；其余记忆按需用',
+            '`memory_list` / `memory_search` / `memory_read` 检索，不要一次全读。',
+            '',
+          ].join('\n'), 'utf8');
+        }
+      } catch { /* navigation is best-effort */ }
+    } catch (error) {
+      log({ event: 'handoff-write-failed', projectRoot, error: String(error?.message ?? error) });
+    }
   }
   try {
     const dir = path.join(dshHome(), 'rollovers');
@@ -107,9 +124,34 @@ async function createRollover(ctx, agent, args) {
   } catch (error) {
     log({ event: 'dump-failed', error: String(error?.message ?? error) });
   }
+  if (process.env.DSH_ROLLOVER_AUTO_CONTINUE === '1') {
+    try {
+      await controller.prompt({
+        requestId: randomUUID(),
+        sessionId: newId,
+        mode: 'queue',
+        content: [{ type: 'text', text: '请读取当前项目的 _memory/HANDOFF.md，按交接继续未完成的任务。' }],
+      }, AbortSignal.timeout(15000));
+    } catch (error) {
+      log({ event: 'auto-continue-failed', newId, error: String(error?.message ?? error) });
+    }
+  }
   pendingArchive.set(old.id, newId);
+  // The model often keeps working after the tool returns. Stop the old turn
+  // shortly after the result commits so the continuation session is the only
+  // writer; otherwise both sessions run the same task concurrently.
+  if (process.env.DSH_ROLLOVER_STOP_OLD !== '0') {
+    setTimeout(() => {
+      try {
+        agent.cancel({ kind: 'user' });
+        log({ event: 'old-cancelled', oldId: old.id, newId });
+      } catch (error) {
+        log({ event: 'old-cancel-failed', oldId: old.id, error: String(error?.message ?? error) });
+      }
+    }, 800);
+  }
   log({ event: 'rollover-created', oldId: old.id, newId, title, tokens: measureTokens(ctx, agent) });
-  return { ok: true, sessionId: newId, message: `已创建续会话「${title}」（${newId}）。本轮结束后归档旧会话。` };
+  return { ok: true, sessionId: newId, message: `已创建续会话「${title}」（${newId}），交接写入 ${projectRoot ? path.join(projectRoot, '_memory', 'HANDOFF.md') : '$DSH_HOME/rollovers'}。本轮结束后归档旧会话。` };
 }
 
 function measureTokens(ctx, agent) {

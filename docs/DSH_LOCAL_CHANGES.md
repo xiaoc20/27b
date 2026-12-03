@@ -406,10 +406,20 @@ token 压力和做机械动作，摘要由模型自己写。
   - 软阈值：注入 notice，让模型在安全点写六段交接并调用 `rollover` 工具。
   - 硬阈值：更强指令，且跨入硬阈值时同回合也会再提示；之后每 3 步再催一次。
   - `rollover` 工具参数：`goal/facts/decisions/pending/constraints/next/recent`。工具只做机械
-    动作：新建同 workspace / 同 agentPreset 会话、写入模型给的 handoff、改标题
-    `续·<原标题>`、写 `$DSH_HOME/rollovers/<old>__<new>.md`，并在回合结束后归档旧会话。
-  - 归档在 `agent/turn-stopping` 后延迟重试，避开“回合仍活跃”的拒绝；实测 `attempt:0`
-    成功。
+    动作：新建同 workspace / 同 agentPreset 会话、把 handoff 写到项目
+    `_memory/HANDOFF.md` 和 `$DSH_HOME/rollovers/<old>__<new>.md`、改标题
+    `续·<原标题>`，并在回合结束后归档旧会话。
+  - **新会话不直接 append user message**：新会话还没有 protected system head，直接写 user/message
+    会让日志在下次加载时报 `system/message requires a protected first surface head`。现在续会话
+    保持空白，模型在新会话里按 AGENTS.md 指引读取 `_memory/HANDOFF.md`；需要自动继续时设
+    `DSH_ROLLOVER_AUTO_CONTINUE=1`，用 `sessionController.prompt()` 发一条“读 HANDOFF 继续”
+    的合法 prompt。
+  - 模型调用 rollover 后常会继续干活，导致旧/新会话并行。工具在结果提交后 800ms 调
+    `agent.cancel({kind:'user'})` 停旧 turn（`DSH_ROLLOVER_STOP_OLD=0` 可关闭），再由
+    turn-stopping 延迟重试归档。
+  - **项目隔离**：一个项目一个 workspace。不要用默认工作区根作为所有项目的 cwd；
+    `NINFER_MEMORY_ROOTS` 只放全局 `$DSH_HOME/memory`，项目根由工具参数显式传入，避免
+    memory_search 跨项目命中。
 - `client.js`：轮询 `ctx.sessions.list`，发现标题以 `续·` 开头的新会话就
   `uiWorkspace.openSession()`；不做任何摘要。
 - `package.json` 同时声明 host bundle 和 `dsh.client`，和 delete-session 一样手工写 classic
@@ -427,6 +437,17 @@ token 压力和做机械动作，摘要由模型自己写。
 - 在新会话输入“按交接继续，完成最后的用户总结”，24 秒给出正确总结，没有重做项目。
 - 模型还自己发现 handoff 里“12 项测试”与 `test.mjs` 实际 11 项不一致，并修正了记忆文件；
   说明交接内容是可审的，不是黑盒摘要。
+
+雨夜便利店场景（独立 workspace `rainy-convenience`）：
+
+- 模型在 **58,153 tokens** 触发 rollover；handoff 约 4.9KB，记录了 4 个文件、待验证项、
+  msedge 路径和已知 z-fighting 疑点。
+- 新续会话自动打开；旧会话当时仍在跑，后来补了 `agent.cancel`；这是“工具返回后旧 turn
+  继续”的真实问题。
+- 本地 27B 写出了约 44KB 的 `app.js`（Three.js 经典脚本、手写轨道控制、toon + inverted
+  hull、程序化招牌、雨/水洼、入场时间线）。它没有完成自己的 headless 验证，我修了三个
+  视觉 bug：玻璃 outline 壳挡住店内、店内点光在屋顶打光斑、雨/水洼父节点 `visible=false`
+  导致不显示；并调低相机、改成自发光店内材质。最终 `index.html` 可直接双击打开。
 
 生产阈值建议用实测曲线决定，不用 0.5：
 
