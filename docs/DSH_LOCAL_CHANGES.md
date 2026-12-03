@@ -202,3 +202,48 @@
 - 旧会话（未加载 AGENTS.md）用 grep/glob/read，最终 2,079 token / 27.7 s
 
 结论：docs RAG 对本地 Markdown/HTML 文档有价值，保留；`mcp-resources` 禁用；AGENTS.md 规则必须在新会话生效。下一步只在实测到缺口时再考虑 router/unverified-guard，不盲目移植。
+
+## 桌面端删除会话插件（2026-12-04，已验证）
+
+上游 0.2.2 只有归档，没有永久删除；本插件用 **斜杠命令** `/delete-session`，不改官方前端 bundle。
+
+### 包结构
+
+`integrations/dsh/local-plugins/delete-session/`
+
+- `package.json`：`@local/delete-session`，带
+  ```json
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+  ```
+- `cordis.patch.yml`：**必须用 `insert`**，顶层行会被当成覆盖已有 id：
+  ```yaml
+  - insert:
+      - id: delete-session
+        name: '@local/delete-session'
+  ```
+- `index.mjs`：命令实现。基于旧 `local-agent/delete-session.mjs`，移除了 webServer 路由，改为自包含 `resolveDshHome()`；`removeSession` 额外清理 `storages/session_projcache/sessions/<id>.json`。
+
+### 安装到 desktop profile
+
+```powershell
+$env:DSH_HOME='E:\ai\dsh-desktop-test'
+& "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd" plugin --profile desktop add "file:E:/ai/ninfer/integrations/dsh/local-plugins/delete-session"
+```
+
+然后把 `@local/delete-session` 加入 `profiles/desktop/package.json` 的 `dsh.profile.bundles`（安装时若包已带 `dsh.bundle`，manager 会自动选中；本机因先装后加 manifest，手工补选）。已安装副本在 `profiles/desktop/node_modules/@local/delete-session/`。
+
+**注意**：如果修改了包内文件而安装方式是 `file:`，pnpm 复制的是快照；需要重新 `remove` + `add`，或手动把 `package.json`/`cordis.patch.yml`/`index.mjs` 同步到安装副本。
+
+### 使用
+
+- `/delete-session`：列出最近会话（当前/打开中标记），不删除。
+- `/delete-session <标题片段|session-id>`：永久删除匹配的唯一会话。
+- 当前正在运行的会话拒绝删除。
+- 文件被 Windows 锁住时退回归档 + tombstone，下次 dsh 启动 5 秒后 purge。
+
+### 实测
+
+- 新会话才能拿到最新命令目录；旧会话缓存可能看不到命令。
+- 插件页显示 `@local/delete-session` `data-plugin-status="running"`。
+- 斜杠菜单出现 `delete-session`。
+- 端到端：新建一次性会话「删除测试」→ 切回文档会话 → `/delete-session session-e44e865c-...` → UI 显示 `已永久删除会话「删除测试」...`，目标目录 `exists=false`。

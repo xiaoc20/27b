@@ -1,0 +1,3 @@
+- insert:
+    - id: delete-session
+      name: '@local/delete-session'
