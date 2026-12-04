@@ -489,6 +489,25 @@ archive 默认不读。
   并引用 path；没有读其它分片，没有 grep/glob。
 - 修复了 `memory-index.mjs` 的 Windows 路径分隔符比较（`\` vs `/`）导致 root 过滤为空的问题。
 
+## 项目生命周期：/project-delete（2026-12-04，已验证）
+
+过期项目需要连同 workspace 注册、会话日志、`_memory/`、`AGENTS.md`、`HANDOFF.md` 一起清理。
+插件 `integrations/dsh/local-plugins/project-admin/`：
+
+- `/projects`：列出每个 workspace 的标题、id、路径、会话数、记忆大小。
+- `/project-delete <标题|id>`：只出计划，不动文件；计划里列出会话数、记忆文件和两种执行方式。
+- `/project-delete <标题|id> confirm`：默认**移入回收站**
+  `$DSH_HOME/trash-projects/<时间戳>-<标题>/`，包含项目记忆、会话日志、projcache 和
+  `manifest.json`；workspace 注册被移除；**源码目录保留**。
+- `/project-delete <标题|id> confirm purge`：永久删除项目记忆、会话日志和**整个项目目录**；
+  拒绝用户主目录、DSH_HOME、磁盘根目录、层级过浅的路径。
+- 目标包含当前会话时拒绝；其它活动会话先 `archiveSession(..., {stopActivity:true})` 再删日志。
+- 只删项目本地记忆；`$DSH_HOME/memory` 里可能引用该项目的全局笔记不会自动删，需人工处理。
+
+实测：创建一次性 workspace `project-delete-test`（1 个会话、29 B 记忆、`source.txt`），
+`/project-delete project-delete-test confirm` 后 workspace 注册消失、会话目录消失、
+`_memory/AGENTS.md` 移入回收站，`source.txt` 保留。
+
 ### 暂不移植
 
 - `edit-guard`、`tool-call-recovery`：0.2.2 已有 `dsh-fs-observation-policy` 与 agent-loop
